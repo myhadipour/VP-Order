@@ -1,0 +1,29 @@
+name: Build APK
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+      HAS_KEY: ${{ secrets.KEYSTORE_BASE64 }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 17 }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: 8.9 }
+      - name: Signed build (when the key secrets exist)
+        if: env.HAS_KEY != ''
+        run: |
+          echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 -d > vporder.jks
+          gradle assembleRelease --console=plain
+      - name: Plain build (no secrets)
+        if: env.HAS_KEY == ''
+        run: gradle assembleDebug --console=plain
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VPOrder-APK
+          path: app/build/outputs/apk/*/*.apk
