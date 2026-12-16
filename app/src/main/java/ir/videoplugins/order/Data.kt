@@ -43,21 +43,33 @@ class Order(val j: JSONObject) {
 object Api {
   class Fail(val code: Int, msg: String) : Exception(msg)
 
+  private class Raw(val code: Int, val json: JSONObject)
+
+  private fun once(url: String, method: String, body: JSONObject?, token: String?): Raw {
+    val c = URL(url).openConnection() as HttpURLConnection
+    c.requestMethod = method; c.connectTimeout = 15000; c.readTimeout = 30000
+    c.setRequestProperty("Accept", "application/json")
+    token?.let { c.setRequestProperty("X-VP-Token", it) }
+    if (body != null) {
+      c.doOutput = true; c.setRequestProperty("Content-Type", "application/json")
+      c.outputStream.use { it.write(body.toString().toByteArray()) }
+    }
+    val code = c.responseCode
+    val text = (if (code in 200..299) c.inputStream else c.errorStream)?.bufferedReader()?.use { it.readText() } ?: ""
+    return Raw(code, try { JSONObject(text) } catch (e: Exception) { JSONObject() })
+  }
+
   private fun call(base: String, path: String, method: String = "GET", body: JSONObject? = null, token: String? = null): JSONObject {
     try {
-      val c = URL(base.trimEnd('/') + "/wp-json/vp-order/v1" + path).openConnection() as HttpURLConnection
-      c.requestMethod = method; c.connectTimeout = 15000; c.readTimeout = 30000
-      c.setRequestProperty("Accept", "application/json")
-      token?.let { c.setRequestProperty("X-VP-Token", it) }
-      if (body != null) {
-        c.doOutput = true; c.setRequestProperty("Content-Type", "application/json")
-        c.outputStream.use { it.write(body.toString().toByteArray()) }
-      }
-      val code = c.responseCode
-      val text = (if (code in 200..299) c.inputStream else c.errorStream)?.bufferedReader()?.use { it.readText() } ?: ""
-      val json = try { JSONObject(text) } catch (e: Exception) { JSONObject() }
-      if (code !in 200..299) throw Fail(code, json.optString("message", if (code == 404) "افزونه VP Order API روی سایت نصب نیست" else "خطا ($code)"))
-      return json
+      val b = base.trimEnd('/')
+      var r = once("$b/wp-json/vp-order/v1$path", method, body, token)
+      // sites with plain permalinks answer on ?rest_route= instead of /wp-json/
+      if (r.code == 404 && r.json.optString("code") == "rest_no_route")
+        r = once("$b/?rest_route=/vp-order/v1" + path.replace('?', '&'), method, body, token)
+      if (r.code == 404 && r.json.optString("code") == "rest_no_route")
+        throw Fail(404, "کد VP Order روی سایت فعال نیست. قطعه کد را آخر functions.php قالب فعال سایت بگذارید.")
+      if (r.code !in 200..299) throw Fail(r.code, r.json.optString("message", "خطا (${r.code})"))
+      return r.json
     } catch (e: IOException) {
       throw Fail(0, "اتصال به سایت برقرار نشد")
     }
