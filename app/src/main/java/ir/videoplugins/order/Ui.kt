@@ -54,10 +54,7 @@ fun Context.btn(t: String, fill: Int, fg: Int, icon: Int = 0, stroke: Int = 0, s
 
 fun String.fa() = map { if (it in '0'..'9') '۰' + (it - '0') else if (it == ',') '٬' else it }.joinToString("")
 
-fun money(o: Order): String {
-  val cur = when (o.currency.uppercase()) { "IRR" -> "ریال"; "IRT" -> "تومان"; "USD" -> "$"; else -> o.currency }
-  return (String.format(Locale.US, "%,.0f", o.total) + " " + cur).fa()
-}
+fun money(o: Order): String = o.amount.fa()
 
 private fun jalali(gy: Int, gm: Int, gd: Int): Triple<Int, Int, Int> {
   val g = intArrayOf(0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334)

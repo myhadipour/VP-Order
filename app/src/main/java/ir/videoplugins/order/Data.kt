@@ -1,104 +1,34 @@
 package ir.videoplugins.order
 import android.content.Context
+import org.json.JSONArray
 import org.json.JSONObject
-import java.io.IOException
-import java.net.HttpURLConnection
-import java.net.URL
 
-class Order(val j: JSONObject) {
-  val id = j.getInt("id")
-  val number: String = j.optString("number", id.toString())
-  val status: String = j.optString("status")
-  val label: String = j.optString("status_label", status)
-  val total = j.optDouble("total", 0.0)
-  val currency: String = j.optString("currency")
-  val gateway: String = j.optString("gateway")
-  val created = j.optLong("created") * 1000
-  val adminUrl: String = j.optString("admin_url")
-  val transaction: String = j.optString("transaction_id")
-  private val c = j.optJSONObject("customer") ?: JSONObject()
-  val name: String = c.optString("name")
-  val email: String = c.optString("email")
-  val phone: String = c.optString("phone")
-  val items: List<Triple<String, Int, Double>>
-    get() {
-      val a = j.optJSONArray("items") ?: return emptyList()
-      return (0 until a.length()).map { val o = a.getJSONObject(it); Triple(o.optString("name"), o.optInt("qty", 1), o.optDouble("total")) }
-    }
-  val notes: List<String>
-    get() {
-      val a = j.optJSONArray("notes") ?: return emptyList()
-      return (0 until a.length()).map { a.getJSONObject(it).optString("text") }
-    }
-  val done get() = status == "complete" || status == "publish"
-  // ok = paid, info = in progress, muted = never finished, bad = failed or refunded
-  val kind get() = when (status) {
-    "complete", "publish" -> "ok"
-    "pending", "processing", "preapproval" -> "info"
-    "abandoned" -> "muted"
-    else -> "bad"
-  }
+// one row of the site's orders table; phone, email and products come from the order's own page
+class Order(
+  val id: Int, val number: String, val label: String, val kind: String, val name: String,
+  var email: String, val amount: String, val date: String, var phone: String, var items: List<String>, val adminUrl: String
+) {
+  fun status() = label
+  val done get() = kind == "ok"   // ok = paid, info = in progress, muted = never finished, bad = failed or refunded
 }
 
 object Api {
   class Fail(val code: Int, msg: String) : Exception(msg)
-
-  private class Raw(val code: Int, val json: JSONObject)
-
-  private fun once(url: String, method: String, body: JSONObject?, token: String?): Raw {
-    val c = URL(url).openConnection() as HttpURLConnection
-    c.requestMethod = method; c.connectTimeout = 15000; c.readTimeout = 30000
-    c.setRequestProperty("Accept", "application/json")
-    token?.let { c.setRequestProperty("X-VP-Token", it) }
-    if (body != null) {
-      c.doOutput = true; c.setRequestProperty("Content-Type", "application/json")
-      c.outputStream.use { it.write(body.toString().toByteArray()) }
-    }
-    val code = c.responseCode
-    val text = (if (code in 200..299) c.inputStream else c.errorStream)?.bufferedReader()?.use { it.readText() } ?: ""
-    return Raw(code, try { JSONObject(text) } catch (e: Exception) { JSONObject() })
-  }
-
-  private fun call(base: String, path: String, method: String = "GET", body: JSONObject? = null, token: String? = null): JSONObject {
-    try {
-      val b = base.trimEnd('/')
-      var r = once("$b/wp-json/vp-order/v1$path", method, body, token)
-      // sites with plain permalinks answer on ?rest_route= instead of /wp-json/
-      if (r.code == 404 && r.json.optString("code") == "rest_no_route")
-        r = once("$b/?rest_route=/vp-order/v1" + path.replace('?', '&'), method, body, token)
-      if (r.code == 404 && r.json.optString("code") == "rest_no_route")
-        throw Fail(404, "کد VP Order روی سایت فعال نیست. قطعه کد را آخر functions.php قالب فعال سایت بگذارید.")
-      if (r.code !in 200..299) throw Fail(r.code, r.json.optString("message", "خطا (${r.code})"))
-      return r.json
-    } catch (e: IOException) {
-      throw Fail(0, "اتصال به سایت برقرار نشد")
-    }
-  }
-
-  fun login(base: String, user: String, pass: String): JSONObject =
-    call(base, "/login", "POST", JSONObject().put("username", user).put("password", pass).put("device", android.os.Build.MODEL))
-
-  fun orders(base: String, token: String, n: Int = 50): List<Order> {
-    val a = call(base, "/orders?per_page=$n", token = token).getJSONArray("orders")
-    return (0 until a.length()).map { Order(a.getJSONObject(it)) }
-  }
-
-  fun detail(base: String, token: String, id: Int) = Order(call(base, "/orders/$id", token = token).getJSONObject("order"))
-  fun approve(base: String, token: String, id: Int) = Order(call(base, "/orders/$id/approve", "POST", token = token).getJSONObject("order"))
-  fun resend(base: String, token: String, id: Int) { call(base, "/orders/$id/resend", "POST", token = token) }
-  fun logout(base: String, token: String) { try { call(base, "/logout", "POST", token = token) } catch (e: Exception) { } }
 }
 
 class Store(ctx: Context) {
   private val p = ctx.applicationContext.getSharedPreferences("vporder", Context.MODE_PRIVATE)
   var base: String get() = p.getString("base", "https://video-plugins.ir")!!; set(v) = p.edit().putString("base", v).apply()
-  var token: String? get() = p.getString("token", null); set(v) = p.edit().putString("token", v).apply()
   var user: String get() = p.getString("user", "")!!; set(v) = p.edit().putString("user", v).apply()
+  var pass: String get() = p.getString("pass", "")!!; set(v) = p.edit().putString("pass", v).apply()
+  var loginUrl: String get() = p.getString("loginUrl", "")!!; set(v) = p.edit().putString("loginUrl", v).apply()
+  // "signed in" flag; the saved username and password sign in again when the site session expires
+  var token: String? get() = p.getString("token", null); set(v) = p.edit().putString("token", v).apply()
+  var cookies: String get() = p.getString("cookies", "[]")!!; set(v) = p.edit().putString("cookies", v).apply()
+  var every: Int get() = p.getInt("every", 15); set(v) = p.edit().putInt("every", v).apply()
   var watch: Boolean get() = p.getBoolean("watch", false); set(v) = p.edit().putBoolean("watch", v).apply()
   var baselined: Boolean get() = p.getBoolean("baselined", false); set(v) = p.edit().putBoolean("baselined", v).apply()
-  var sms: String
-    get() = p.getString("sms", DEFAULT_SMS)!!
-    set(v) = p.edit().putString("sms", v).apply()
+  var sms: String get() = p.getString("sms", DEFAULT_SMS)!!; set(v) = p.edit().putString("sms", v).apply()
 
   fun known(): MutableMap<Int, String> {
     val j = try { JSONObject(p.getString("known", "{}")!!) } catch (e: Exception) { JSONObject() }
@@ -110,7 +40,36 @@ class Store(ctx: Context) {
     p.edit().putString("known", j.toString()).apply()
   }
 
-  fun logout() { p.edit().remove("token").remove("known").putBoolean("baselined", false).putBoolean("watch", false).apply() }
+  // customer details found once per order are kept so the list does not reload every page
+  fun cached(id: Int): JSONObject? = try { JSONObject(p.getString("details", "{}")!!).optJSONObject(id.toString()) } catch (e: Exception) { null }
+
+  fun cache(o: Order) {
+    val all = try { JSONObject(p.getString("details", "{}")!!) } catch (e: Exception) { JSONObject() }
+    all.put(o.id.toString(), JSONObject().put("phone", o.phone).put("email", o.email).put("items", JSONArray(o.items)))
+    val keys = all.keys().asSequence().map { it.toInt() }.sortedDescending().toList()
+    keys.drop(250).forEach { all.remove(it.toString()) }
+    p.edit().putString("details", all.toString()).apply()
+  }
+
+  // the last list is shown at once when the app opens, while the fresh one loads
+  fun saveOrders(l: List<Order>) {
+    val a = JSONArray()
+    l.forEach { a.put(JSONObject().put("id", it.id).put("n", it.number).put("l", it.label).put("k", it.kind).put("c", it.name).put("e", it.email)
+      .put("a", it.amount).put("d", it.date).put("p", it.phone).put("i", JSONArray(it.items)).put("u", it.adminUrl)) }
+    p.edit().putString("orders", a.toString()).apply()
+  }
+
+  fun loadOrders(): List<Order> = try {
+    val a = JSONArray(p.getString("orders", "[]")!!)
+    (0 until a.length()).map { val o = a.getJSONObject(it); val it2 = o.optJSONArray("i")
+      Order(o.getInt("id"), o.optString("n"), o.optString("l"), o.optString("k"), o.optString("c"), o.optString("e"), o.optString("a"), o.optString("d"),
+        o.optString("p"), if (it2 == null) emptyList() else (0 until it2.length()).map { j -> it2.getString(j) }, o.optString("u")) }
+  } catch (e: Exception) { emptyList() }
+
+  fun logout() {
+    p.edit().remove("token").remove("pass").remove("cookies").remove("known").remove("details").remove("orders")
+      .putBoolean("baselined", false).putBoolean("watch", false).apply()
+  }
 
   companion object {
     const val DEFAULT_SMS = "سلام\nاز طرف سایت Video-Plugins.ir\nسفارشی داشتید تکمیل نشد\nمشکلی پیش اومد؟\nپشتیبانی سایت در خدمتم 🌹"
