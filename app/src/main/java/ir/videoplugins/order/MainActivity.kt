@@ -330,8 +330,10 @@ class MainActivity : Activity() {
       gravity = Gravity.CENTER_VERTICAL
       background = pill(p.navy, 22); setPadding(dp(14), dp(12), dp(14), dp(12))
       addView(avatar(), LinearLayout.LayoutParams(dp(46), dp(46)))
-      addView(ImageView(context).apply { setImageResource(R.drawable.logo_word); scaleType = ImageView.ScaleType.FIT_START; setPadding(dp(12), dp(4), dp(8), dp(4)) },
-        LinearLayout.LayoutParams(0, dp(44), 1f))
+      addView(LinearLayout(context).apply {
+        orientation = LinearLayout.VERTICAL; setPadding(dp(12), 0, dp(8), 0)
+        addView(tv("Video Plugins", 16f, Color.WHITE, true))
+      }, LinearLayout.LayoutParams(0, -2, 1f))
       addView(iconBtn(R.drawable.i_bell, Color.WHITE, 0x22FFFFFF) { toast("بررسی خودکار سفارش‌ها هر ${s.every.toString().fa()} دقیقه") }, LinearLayout.LayoutParams(dp(42), dp(42)).apply { marginEnd = dp(8) })
       addView(iconBtn(R.drawable.i_refresh, Color.WHITE, 0x22FFFFFF) { load(true) }, LinearLayout.LayoutParams(dp(42), dp(42)))
     }

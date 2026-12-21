@@ -1,8 +1,5 @@
 <resources>
   <style name="App" parent="@android:style/Theme.Material.Light.NoActionBar">
-    <item name="android:windowBackground">@color/navy</item>
-    <item name="android:windowSplashScreenBackground">@color/navy</item>
-    <item name="android:windowSplashScreenAnimatedIcon">@drawable/ic_fg</item>
-    <item name="android:windowSplashScreenBrandingImage">@drawable/brand</item>
+    <item name="android:windowBackground">@color/ink</item>
   </style>
 </resources>
