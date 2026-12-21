@@ -5,21 +5,19 @@ import org.json.JSONObject
 
 // ready-made messages; {name} {order} {product} {amount} are filled in for each order
 object Templates {
+  private const val OLD = "سلام\nاز طرف سایت Video-Plugins.ir\nسفارشی داشتید تکمیل نشد\nمشکلی پیش اومد؟\nپشتیبانی سایت در خدمتم 🌹"
   class Tpl(val title: String, val text: String)
 
-  val defaults = listOf(
-    Tpl("تکمیل نشد", Store.DEFAULT_SMS),
-    Tpl("تشکر از خرید", "سلام {name}\nاز خرید شما از Video-Plugins.ir سپاسگزاریم 🌹\nلینک دانلود به ایمیل شما ارسال شده است. اگر به کمک نیاز داشتید، پشتیبانی سایت در خدمت شماست."),
-    Tpl("یادآوری پرداخت", "سلام {name}\nسفارش شماره {order} در Video-Plugins.ir هنوز در انتظار پرداخت است. اگر در پرداخت مشکلی پیش آمد، همین‌جا بنویسید تا کمک کنیم 🌹"),
-    Tpl("کمک برای نصب", "سلام {name}\nبرای نصب {product} اگر به راهنمایی نیاز داشتید، همین پیام را جواب بدهید تا مرحله به مرحله کمک کنیم 🌹")
-  )
+  // the only ready-made message: the order was not finished
+  val defaults = listOf(Tpl("تکمیل نشد", Store.DEFAULT_SMS))
+  private val removed = setOf("تشکر از خرید", "یادآوری پرداخت", "کمک برای نصب")
 
   fun load(ctx: Context): List<Tpl> {
     val raw = Store(ctx).templates
     if (raw.isEmpty()) return defaults
     return try {
       val a = JSONArray(raw); val out = (0 until a.length()).map { Tpl(a.getJSONObject(it).getString("t"), a.getJSONObject(it).getString("x")) }
-      out.ifEmpty { defaults }
+      out.filter { it.title !in removed }.map { if (it.text == OLD) Tpl(it.title, Store.DEFAULT_SMS) else it }.ifEmpty { defaults }
     } catch (e: Exception) { defaults }
   }
 
@@ -32,6 +30,6 @@ object Templates {
     .replace("{name}", o.name.ifEmpty { "دوست عزیز" }).replace("{order}", o.number.fa())
     .replace("{product}", o.items.firstOrNull() ?: "محصول").replace("{amount}", o.amount.fa())
 
-  // which ready-made message suits an order: unfinished, waiting for payment, or paid
-  fun forKind(kind: String) = when (kind) { "muted", "bad" -> 0; "info" -> 2; else -> 1 }
+  // a paid order gets no ready-made text
+  fun forOrder(ctx: Context, o: Order) = if (o.done) "" else fill(load(ctx)[0].text, o)
 }

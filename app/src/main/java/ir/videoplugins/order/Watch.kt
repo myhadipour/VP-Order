@@ -34,7 +34,7 @@ object Notifier {
   // quiet note that an automatic message was sent
   fun info(ctx: Context, id: Int, title: String, text: String) {
     channels(ctx)
-    val n = NotificationCompat.Builder(ctx, FOLLOW).setSmallIcon(R.drawable.ic_stat).setColor(0xFFFFCC00.toInt()).setContentTitle(title).setContentText(text)
+    val n = NotificationCompat.Builder(ctx, FOLLOW).setSmallIcon(R.drawable.ic_stat).setLargeIcon(logo(ctx)).setColor(0xFFFFCC00.toInt()).setContentTitle(title).setContentText(text)
       .setAutoCancel(true).setPriority(NotificationCompat.PRIORITY_LOW).build()
     try { ctx.getSystemService(NotificationManager::class.java).notify(id, n) } catch (e: SecurityException) { }
   }
@@ -50,7 +50,7 @@ object Notifier {
     if (o != null && o.phone.isNotEmpty()) {
       val flags = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
       val call = PendingIntent.getActivity(ctx, id * 3 + 1, Intent(Intent.ACTION_DIAL, Uri.parse("tel:${o.phone}")), flags)
-      val tpl = Templates.load(ctx); val body = Templates.fill(tpl[Templates.forKind(o.kind).coerceAtMost(tpl.size - 1)].text, o)
+      val body = Templates.forOrder(ctx, o)
       val sms = PendingIntent.getActivity(ctx, id * 3 + 2, Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:${o.phone}")).putExtra("sms_body", body), flags)
       b.addAction(R.drawable.i_phone, "تماس", call).addAction(R.drawable.i_sms, "پیام", sms)
     }
@@ -95,7 +95,7 @@ object AutoFollow {
       if (now < due) { nextDue = minOf(nextDue ?: due, due); continue }
       if (now - s.lastAuto(FollowRule.phoneKey(o.phone)) < 6 * 3_600_000L || s.autoToday() >= 30) continue
       try {
-        val tpl = Templates.load(ctx); val text = Templates.fill(tpl[s.autoTpl.coerceIn(0, tpl.size - 1)].text, o)
+        val text = Templates.forOrder(ctx, o)
         Actions.sendSms(ctx, o.phone, text, s.sim)
         s.markContacted(o.id); s.markAuto(FollowRule.phoneKey(o.phone))
         s.addAutoLog(dayLabel(now) + " " + timeOf(now) + " · " + o.name.ifEmpty { "مشتری" } + " · " + o.phone.fa() + " · سفارش " + o.number.fa())

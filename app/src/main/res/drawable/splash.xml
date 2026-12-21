@@ -1,0 +1,4 @@
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+  <item android:drawable="@color/navy"/>
+  <item android:gravity="center" android:width="250dp" android:height="81dp"><bitmap android:src="@drawable/logo_word" android:gravity="fill"/></item>
+</layer-list>

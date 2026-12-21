@@ -210,6 +210,6 @@ class Store(ctx: Context) {
   fun logout() { p.edit().remove("token").remove("known").remove("orders").putBoolean("baselined", false).apply() }
 
   companion object {
-    const val DEFAULT_SMS = "سلام\nاز طرف سایت Video-Plugins.ir\nسفارشی داشتید تکمیل نشد\nمشکلی پیش اومد؟\nپشتیبانی سایت در خدمتم 🌹"
+    const val DEFAULT_SMS = "سلام\nاز طرف سایت Video-Plugins.ir\nسفارشی داشتید تکمیل نشد\nمشکلی پیش اومد؟\nپشتیبانی سایت در خدمتم 🌹\nکانال ما در تلگرام:\nt.me/video_plugins"
   }
 }

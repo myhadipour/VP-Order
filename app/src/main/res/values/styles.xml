@@ -1,7 +1,8 @@
 <resources>
   <color name="ink">#0E0E10</color>
+  <color name="navy">#282C3A</color>
   <color name="yellow">#FFCC00</color>
   <style name="App" parent="@android:style/Theme.Material.Light.NoActionBar">
-    <item name="android:windowBackground">@color/ink</item>
+    <item name="android:windowBackground">@drawable/splash</item>
   </style>
 </resources>

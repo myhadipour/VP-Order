@@ -49,6 +49,8 @@ class MainActivity : Activity() {
   override fun onCreate(b: Bundle?) {
     super.onCreate(b)
     s = Store(this)
+    // dialogs, lists and switches take their text colours from the theme, so it must match day or night
+    setTheme(if (isNight(this, s.theme)) android.R.style.Theme_Material_NoActionBar else android.R.style.Theme_Material_Light_NoActionBar)
     p = Palette(isNight(this, s.theme))
     window.statusBarColor = p.bg; window.navigationBarColor = p.card
     if (!p.dark) window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or (if (Build.VERSION.SDK_INT >= 26) View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR else 0)
@@ -271,7 +273,7 @@ class MainActivity : Activity() {
   }
 
   private fun orderCard(o: Order): View = LinearLayout(this).apply {
-    orientation = LinearLayout.VERTICAL; background = pill(p.card, 18); setPadding(dp(16), dp(14), dp(16), dp(12))
+    orientation = LinearLayout.VERTICAL; background = pill(p.card, 18); elevation = dp(2).toFloat(); setPadding(dp(16), dp(14), dp(16), dp(12))
     fun line(a: TextView, b: View) = LinearLayout(context).apply {
       gravity = Gravity.CENTER_VERTICAL
       a.maxLines = 1; a.ellipsize = android.text.TextUtils.TruncateAt.END; a.textAlignment = View.TEXT_ALIGNMENT_VIEW_START
@@ -328,10 +330,8 @@ class MainActivity : Activity() {
       gravity = Gravity.CENTER_VERTICAL
       background = pill(p.navy, 22); setPadding(dp(14), dp(12), dp(14), dp(12))
       addView(avatar(), LinearLayout.LayoutParams(dp(46), dp(46)))
-      addView(LinearLayout(context).apply {
-        orientation = LinearLayout.VERTICAL; setPadding(dp(12), 0, dp(8), 0)
-        addView(tv("Video Plugins", 16f, Color.WHITE, true)); addView(tv("سلام " + s.user, 11f, p.accent))
-      }, LinearLayout.LayoutParams(0, -2, 1f))
+      addView(ImageView(context).apply { setImageResource(R.drawable.logo_word); scaleType = ImageView.ScaleType.FIT_START; setPadding(dp(12), dp(4), dp(8), dp(4)) },
+        LinearLayout.LayoutParams(0, dp(44), 1f))
       addView(iconBtn(R.drawable.i_bell, Color.WHITE, 0x22FFFFFF) { toast("بررسی خودکار سفارش‌ها هر ${s.every.toString().fa()} دقیقه") }, LinearLayout.LayoutParams(dp(42), dp(42)).apply { marginEnd = dp(8) })
       addView(iconBtn(R.drawable.i_refresh, Color.WHITE, 0x22FFFFFF) { load(true) }, LinearLayout.LayoutParams(dp(42), dp(42)))
     }
@@ -352,7 +352,7 @@ class MainActivity : Activity() {
       }
     } else null
     box.addView(LinearLayout(this).apply {
-      orientation = LinearLayout.VERTICAL; background = pill(p.green, 26); setPadding(dp(18), dp(16), dp(18), dp(16))
+      orientation = LinearLayout.VERTICAL; background = pill(p.green, 26).apply { orientation = GradientDrawable.Orientation.TL_BR; colors = intArrayOf(0xFF07925A.toInt(), 0xFF035C37.toInt()) }; setPadding(dp(18), dp(16), dp(18), dp(16))
       addView(LinearLayout(context).apply {
         gravity = Gravity.CENTER_VERTICAL
         addView(tv("فروش امروز", 12f, Color.WHITE), LinearLayout.LayoutParams(0, -2, 1f)); if (trend != null) addView(trend)
@@ -491,10 +491,6 @@ class MainActivity : Activity() {
       setRow(R.drawable.i_clock, "زمان انتظار", "${s.autoDelay.toString().fa()} دقیقه بعد از ثبت سفارش") {
         val opts = intArrayOf(5, 10, 15, 20, 30)
         AlertDialog.Builder(this).setTitle("چند دقیقه صبر کند؟").setItems(opts.map { "${it.toString().fa()} دقیقه" + if (it == 10) " (پیشنهادی)" else "" }.toTypedArray()) { _, i -> s.autoDelay = opts[i]; toast("ذخیره شد"); selectTab(2) }.show().also { fontify(it) }
-      },
-      setRow(R.drawable.i_edit, "پیام ارسالی", Templates.load(this).let { it[s.autoTpl.coerceIn(0, it.size - 1)].title }) {
-        val t = Templates.load(this)
-        AlertDialog.Builder(this).setTitle("کدام پیام ارسال شود؟").setItems(t.map { it.title }.toTypedArray()) { _, i -> s.autoTpl = i; toast("ذخیره شد"); selectTab(2) }.show().also { fontify(it) }
       },
       setRow(R.drawable.i_list, "گزارش پیام‌های خودکار", "${s.autoLog().size.toString().fa()} پیام ارسال شده") {
         val log = s.autoLog()
@@ -667,8 +663,8 @@ class MainActivity : Activity() {
   // pick a ready-made message (filled with this order's details), edit it, then send by SMS or WhatsApp
   private fun sendSmsDialog(o: Order) {
     val tpls = Templates.load(this)
-    var pick = Templates.forKind(o.kind).coerceAtMost(tpls.size - 1)
-    val edit = inputBox(Templates.fill(tpls[pick].text, o), 5)
+    var pick = 0
+    val edit = inputBox(Templates.forOrder(this, o), 5)
     val chips = LinearLayout(this)
     fun paint() { for (i in 0 until chips.childCount) { val c = chips.getChildAt(i) as TextView; val on = i == pick; c.setTextColor(if (on) p.onAccent else p.text); c.background = pill(if (on) p.accent else p.field, 16) } }
     tpls.forEachIndexed { i, t ->
@@ -687,12 +683,12 @@ class MainActivity : Activity() {
   }
 
   private fun whatsapp(o: Order) {
-    val tpl = Templates.load(this); Actions.whatsapp(this, o.phone, Templates.fill(tpl[Templates.forKind(o.kind).coerceAtMost(tpl.size - 1)].text, o)); s.markContacted(o.id); refreshViews()
+    Actions.whatsapp(this, o.phone, Templates.forOrder(this, o)); s.markContacted(o.id); refreshViews()
   }
 
   private fun mailTo(o: Order) {
     val tpl = Templates.load(this)
-    Actions.email(this, o.email, "Video-Plugins.ir · سفارش ${o.number}", Templates.fill(tpl[Templates.forKind(o.kind).coerceAtMost(tpl.size - 1)].text, o))
+    Actions.email(this, o.email, "Video-Plugins.ir · سفارش ${o.number}", Templates.forOrder(this, o))
   }
 
   private fun needSms() = listOf(Manifest.permission.SEND_SMS, Manifest.permission.READ_PHONE_STATE).filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
