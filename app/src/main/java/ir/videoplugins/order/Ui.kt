@@ -1,6 +1,10 @@
 package ir.videoplugins.order
 import android.content.Context
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.RectF
+import android.view.View
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.widget.Button
@@ -76,4 +80,52 @@ fun fmtDate(ms: Long): String {
   if (days <= 1 && now.get(Calendar.DAY_OF_YEAR) - d.get(Calendar.DAY_OF_YEAR) == 1) return "دیروز، $time".fa()
   val j = jalali(d.get(Calendar.YEAR), d.get(Calendar.MONTH) + 1, d.get(Calendar.DAY_OF_MONTH))
   return String.format(Locale.US, "%d/%02d/%02d  %s", j.first, j.second, j.third, time).fa()
+}
+
+private val months = arrayOf("فروردین", "اردیبهشت", "خرداد", "تیر", "مرداد", "شهریور", "مهر", "آبان", "آذر", "دی", "بهمن", "اسفند")
+
+fun midnight(ms: Long): Long = Calendar.getInstance().apply {
+  timeInMillis = ms; set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
+}.timeInMillis
+
+fun daysAgo(ms: Long): Int = ((midnight(System.currentTimeMillis()) - midnight(ms)) / 86_400_000L).toInt()
+
+fun dayLabel(ms: Long): String {
+  if (ms <= 0) return ""
+  return when (val d = daysAgo(ms)) {
+    0 -> "امروز"
+    1 -> "دیروز"
+    else -> { val c = Calendar.getInstance().apply { timeInMillis = ms }; val j = jalali(c.get(Calendar.YEAR), c.get(Calendar.MONTH) + 1, c.get(Calendar.DAY_OF_MONTH)); "${j.third} ${months[j.second - 1]}".fa() }
+  }
+}
+
+fun timeOf(ms: Long): String {
+  val c = Calendar.getInstance().apply { timeInMillis = ms }
+  return String.format(Locale.US, "%02d:%02d", c.get(Calendar.HOUR_OF_DAY), c.get(Calendar.MINUTE)).fa()
+}
+
+fun weekLetter(ms: Long): String = when (Calendar.getInstance().apply { timeInMillis = ms }.get(Calendar.DAY_OF_WEEK)) {
+  Calendar.SATURDAY -> "ش"; Calendar.SUNDAY -> "ی"; Calendar.MONDAY -> "د"; Calendar.TUESDAY -> "س"; Calendar.WEDNESDAY -> "چ"; Calendar.THURSDAY -> "پ"; else -> "ج"
+}
+
+fun moneyText(v: Double, cur: String) = (String.format(Locale.US, "%,.0f", v) + " " + Order.curLabel(cur)).fa()
+fun en(s: String) = s.map { if (it in '۰'..'۹') '0' + (it - '۰') else if (it in '٠'..'٩') '0' + (it - '٠') else it }.joinToString("").lowercase()
+
+// seven bars, oldest on the right (reading direction), today in the brand colour
+class WeekChart(c: Context, private val v: DoubleArray, private val labels: List<String>, private val bar: Int, private val dim: Int, private val ink: Int) : View(c) {
+  private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+  override fun onDraw(cv: Canvas) {
+    val d = resources.displayMetrics.density
+    val w = width.toFloat(); val h = height.toFloat(); val n = v.size
+    val max = (v.maxOrNull() ?: 0.0).coerceAtLeast(1.0)
+    val chartH = h - 26 * d; val slot = w / n; val bw = slot * 0.46f
+    paint.typeface = context.font(); paint.textSize = 10f * d; paint.textAlign = Paint.Align.CENTER
+    for (i in 0 until n) {
+      val cx = w - slot * (i + 0.5f)
+      val bh = maxOf(4 * d, (chartH * v[i] / max).toFloat())
+      paint.color = if (i == 0) bar else dim
+      cv.drawRoundRect(RectF(cx - bw / 2, chartH - bh + 6 * d, cx + bw / 2, chartH + 6 * d), 6 * d, 6 * d, paint)
+      paint.color = ink; cv.drawText(labels[i], cx, h - 4 * d, paint)
+    }
+  }
 }

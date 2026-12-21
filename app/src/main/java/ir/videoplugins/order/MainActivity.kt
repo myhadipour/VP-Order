@@ -6,19 +6,17 @@ import android.app.Dialog
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
-import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
-import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.os.PowerManager
-import android.provider.Settings
+import android.text.Editable
 import android.text.InputType
+import android.text.TextWatcher
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -33,32 +31,36 @@ class MainActivity : Activity() {
   private val ui = Handler(Looper.getMainLooper())
   private var orders = listOf<Order>()
   private var filter = "all"
+  private var query = ""
+  private var tab = 0
+  private var shell = false
+  private var content: FrameLayout? = null
+  private var navBar: LinearLayout? = null
+  private var swipe: SwipeRefreshLayout? = null
+  private var homeBox: LinearLayout? = null
   private var listBox: LinearLayout? = null
   private var chipBox: LinearLayout? = null
-  private var swipe: SwipeRefreshLayout? = null
-  private var stamp: TextView? = null
-  private var pendingSms: Pair<String, String>? = null
+  private var searchBox: EditText? = null
+  private var pendingSms: Triple<String, String, Int>? = null
   private val tick = object : Runnable {
-    override fun run() { if (listBox != null) load(false); ui.postDelayed(this, 10_000) }
+    override fun run() { if (shell) load(false); ui.postDelayed(this, 20_000) }
   }
 
   override fun onCreate(b: Bundle?) {
     super.onCreate(b)
     s = Store(this)
-    p = Palette(resources.configuration.uiMode and 48 == 32)
-    window.statusBarColor = p.bg; window.navigationBarColor = p.bg
-    if (!p.dark) window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+    val dark = when (s.theme) { 1 -> false; 2 -> true; else -> resources.configuration.uiMode and 48 == 32 }
+    p = Palette(dark)
+    window.statusBarColor = p.bg; window.navigationBarColor = p.card
+    if (!p.dark) window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or (if (Build.VERSION.SDK_INT >= 26) View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR else 0)
     Notifier.channels(this)
     if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
       requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
-    if (s.token == null) showLogin() else {
-      showMain()
-      if (s.watch && !WatchService.running) try { WatchService.set(this, true) } catch (e: Exception) { }
-    }
+    if (s.token == null) showLogin() else { showMain(); Alarms.schedule(this) }
     if (b == null) showSplash()
   }
 
-  override fun onResume() { super.onResume(); ui.removeCallbacks(tick); ui.postDelayed(tick, 10_000); if (listBox != null) load(false) }
+  override fun onResume() { super.onResume(); ui.removeCallbacks(tick); ui.postDelayed(tick, 20_000); if (shell) load(false) }
   override fun onPause() { super.onPause(); ui.removeCallbacks(tick) }
 
   private fun root(content: View): View = FrameLayout(this).apply {
@@ -67,6 +69,12 @@ class MainActivity : Activity() {
   }
 
   private fun toast(t: String) = Toast.makeText(this, t, Toast.LENGTH_SHORT).show()
+
+  private fun circle(size: Int, bg: Int, inner: View) = FrameLayout(this).apply {
+    background = pill(bg, size / 2); addView(inner, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER)); layoutParams = LinearLayout.LayoutParams(dp(size), dp(size))
+  }
+
+  private fun glyph(res: Int, tint: Int) = ImageView(this).apply { setImageResource(res); setColorFilter(tint) }
 
   // ---------- splash ----------
   private fun showSplash() {
@@ -96,7 +104,6 @@ class MainActivity : Activity() {
     val user = input("نام کاربری یا ایمیل", false, s.user)
     val pass = input("رمز عبور", true)
     val site = input("آدرس سایت", false, s.base)
-    val loginPage = input("صفحه ورود سایت (اختیاری)", false, s.loginUrl)
     val err = tv("", 12f, p.red).apply { gravity = Gravity.CENTER }
     lateinit var go: Button
     go = btn("ورود", p.accent, p.onAccent) {
@@ -105,10 +112,9 @@ class MainActivity : Activity() {
       go.isEnabled = false; go.text = "در حال ورود…"; err.text = ""
       io.execute {
         try {
-          Site.login(this, b, u, pw, loginPage.text.toString().trim())
+          Site.login(this, b, u, pw, "")
           ui.post {
-            PollWorker.schedule(this); s.watch = true
-            try { WatchService.set(this, true) } catch (e: Exception) { }
+            PollWorker.schedule(this); Alarms.schedule(this)
             showMain(); askBattery()
           }
         } catch (e: Api.Fail) { ui.post { err.text = e.message; go.isEnabled = true; go.text = "ورود" } }
@@ -119,8 +125,8 @@ class MainActivity : Activity() {
       orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL; setPadding(dp(28), dp(48), dp(28), dp(24))
       addView(ImageView(context).apply { setImageResource(R.drawable.logo) }, LinearLayout.LayoutParams(dp(96), dp(96)))
       addView(tv("VP Order", 24f, p.text, true).apply { gravity = Gravity.CENTER; setPadding(0, dp(10), 0, 0) })
-      addView(tv("با همان نام کاربری و رمز مدیریت سایت وارد شوید", 13f, p.sub).apply { gravity = Gravity.CENTER; setPadding(0, dp(4), 0, dp(28)) })
-      for (v in listOf(user, pass, site, loginPage)) addView(v, LinearLayout.LayoutParams(-1, dp(50)).apply { bottomMargin = dp(12) })
+      addView(tv("با نام کاربری و رمز مدیریت سایت وارد شوید", 13f, p.sub).apply { gravity = Gravity.CENTER; setPadding(0, dp(4), 0, dp(28)) })
+      for (v in listOf(user, pass, site)) addView(v, LinearLayout.LayoutParams(-1, dp(50)).apply { bottomMargin = dp(12) })
       addView(err, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
       addView(go, LinearLayout.LayoutParams(-1, dp(52)))
       addView(tv("فقط یک بار وارد می‌شوید و دیگر لازم نیست دوباره وارد شوید.", 11f, p.sub).apply { gravity = Gravity.CENTER; setPadding(0, dp(14), 0, 0) })
@@ -128,66 +134,245 @@ class MainActivity : Activity() {
     setContentView(root(ScrollView(this).apply { addView(col) }))
   }
 
-  // ---------- main list ----------
+  // ---------- shell: three tabs, like a payment app ----------
   private fun showMain() {
-    val header = LinearLayout(this).apply {
-      gravity = Gravity.CENTER_VERTICAL; setPadding(dp(16), dp(10), dp(16), dp(6))
-      addView(ImageView(context).apply { setImageResource(R.drawable.logo) }, LinearLayout.LayoutParams(dp(34), dp(34)))
-      addView(tv("VP Order", 18f, p.text, true).apply { setPadding(dp(10), 0, 0, 0) }, LinearLayout.LayoutParams(0, -2, 1f))
-      addView(iconBtn(R.drawable.i_refresh, p.text, p.card) { load(true) }, LinearLayout.LayoutParams(dp(40), dp(40)).apply { marginEnd = dp(8) })
-      addView(iconBtn(R.drawable.i_gear, p.text, p.card) { showSettings() }, LinearLayout.LayoutParams(dp(40), dp(40)))
-    }
-    chipBox = LinearLayout(this).apply { setPadding(dp(12), dp(4), dp(12), dp(8)) }
-    listBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(14), dp(4), dp(14), dp(20)) }
-    swipe = SwipeRefreshLayout(this).apply {
-      addView(ScrollView(context).apply { addView(listBox) }); setOnRefreshListener { load(true) }; setColorSchemeColors(0xFFFFCC00.toInt())
-    }
-    stamp = tv("", 11f, p.sub).apply { gravity = Gravity.CENTER; setPadding(0, dp(4), 0, dp(6)) }
+    shell = true
+    val area = FrameLayout(this); content = area
+    navBar = nav()
     val col = LinearLayout(this).apply {
       orientation = LinearLayout.VERTICAL
-      addView(header); addView(HorizontalScrollView(context).apply { isHorizontalScrollBarEnabled = false; addView(chipBox) })
-      addView(swipe, LinearLayout.LayoutParams(-1, 0, 1f)); addView(stamp)
+      addView(area, LinearLayout.LayoutParams(-1, 0, 1f)); addView(navBar)
     }
     setContentView(root(col))
     if (orders.isEmpty()) orders = s.loadOrders()
-    renderChips(); render()
+    selectTab(tab)
     load(true)
   }
 
+  private fun nav(): LinearLayout = LinearLayout(this).apply {
+    setBackgroundColor(p.card); setPadding(0, dp(8), 0, dp(8))
+    listOf(Triple("خانه", R.drawable.i_home, 0), Triple("سفارش‌ها", R.drawable.i_list, 1), Triple("تنظیمات", R.drawable.i_gear, 2)).forEach { (name, res, i) ->
+      val holder = FrameLayout(context).apply { addView(glyph(res, p.sub), FrameLayout.LayoutParams(-2, -2, Gravity.CENTER)) }
+      val item = LinearLayout(context).apply {
+        orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; tag = i
+        addView(holder, LinearLayout.LayoutParams(dp(60), dp(32)))
+        addView(tv(name, 10f, p.sub).apply { gravity = Gravity.CENTER })
+        setOnClickListener { selectTab(i) }
+      }
+      addView(item, LinearLayout.LayoutParams(0, -2, 1f))
+    }
+  }
+
+  private fun refreshNav() {
+    val bar = navBar ?: return
+    for (k in 0 until bar.childCount) {
+      val item = bar.getChildAt(k) as LinearLayout; val on = item.tag == tab
+      val holder = item.getChildAt(0) as FrameLayout; val label = item.getChildAt(1) as TextView
+      holder.background = if (on) pill(p.accent, 16) else null
+      (holder.getChildAt(0) as ImageView).setColorFilter(if (on) p.onAccent else p.sub)
+      label.setTextColor(if (on) p.text else p.sub)
+    }
+  }
+
+  private fun selectTab(i: Int) {
+    tab = i; swipe = null; homeBox = null; listBox = null; chipBox = null; searchBox = null
+    val area = content ?: return
+    area.removeAllViews()
+    area.addView(when (i) { 0 -> homeView(); 1 -> ordersView(); else -> settingsView() }, FrameLayout.LayoutParams(-1, -1))
+    refreshNav()
+  }
+
+  private fun refreshViews() { when (tab) { 0 -> fillHome(); 1 -> { renderChips(); renderOrders() } } }
+
   private fun load(manual: Boolean) {
-    val sw = swipe ?: return
-    if (manual) sw.isRefreshing = true
+    if (manual) swipe?.isRefreshing = true
     io.execute {
       try {
         val l = Checker.run(this, notify = false)
-        ui.post {
-          if (l != null) { orders = l; enrich(l) }
-          sw.isRefreshing = false
-          stamp?.text = ("آخرین به‌روزرسانی: " + fmtDate(System.currentTimeMillis())).let { it }
-          renderChips(); render()
-        }
+        ui.post { if (l != null) orders = l; swipe?.isRefreshing = false; refreshViews() }
       } catch (e: Api.Fail) {
         ui.post {
-          sw.isRefreshing = false
-          if (e.code == 401) { s.logout(); showLogin() } else if (manual || orders.isEmpty()) toast(e.message ?: "خطا")
+          swipe?.isRefreshing = false
+          if (e.code == 401) { s.logout(); shell = false; showLogin() } else if (manual || orders.isEmpty()) toast(e.message ?: "خطا")
         }
       }
     }
   }
 
-  private val enriching = java.util.concurrent.atomic.AtomicBoolean(false)
+  private fun openOrders(f: String, search: Boolean = false) {
+    filter = f; query = ""; selectTab(1)
+    if (search) searchBox?.let { it.requestFocus(); (getSystemService(Context.INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager).showSoftInput(it, 0) }
+  }
 
-  // phone numbers are on each order's own page: fetch the newest ones that are still unknown, a few at a time
-  private fun enrich(l: List<Order>) {
-    val todo = l.filter { it.phone.isEmpty() && it.items.isEmpty() }.take(14)
-    if (todo.isEmpty() || !enriching.compareAndSet(false, true)) return
-    io.execute {
-      try { for (o in todo) { try { Site.detail(this, o) } catch (e: Api.Fail) { if (e.code == 401) break } ; ui.post { render() } } }
-      finally { enriching.set(false) }
+  private fun kindIcon(kind: String) = when (kind) { "ok" -> R.drawable.i_done; "info" -> R.drawable.i_clock; else -> R.drawable.i_x }
+
+  private fun statusChip(o: Order, size: Float = 11f): TextView {
+    val (fg, bg) = p.chip(o.kind)
+    return tv(o.label, size, fg, true).apply { background = pill(bg, 12); setPadding(dp(10), dp(3), dp(10), dp(3)) }
+  }
+
+  // one transaction-style row: round status icon, customer and product, amount and status
+  private fun txRow(o: Order): View {
+    val (fg, bg) = p.chip(o.kind)
+    val sub = (o.items.firstOrNull() ?: ("#" + o.number)) + (if (o.created > 0) " · " + timeOf(o.created) else "") + (if (s.contacted(o.id)) " · پیگیری شد" else "")
+    return LinearLayout(this).apply {
+      gravity = Gravity.CENTER_VERTICAL; setPadding(dp(14), dp(12), dp(14), dp(12))
+      addView(circle(44, bg, glyph(kindIcon(o.kind), fg)))
+      addView(LinearLayout(context).apply {
+        orientation = LinearLayout.VERTICAL; setPadding(dp(12), 0, dp(8), 0)
+        addView(tv(o.name.ifEmpty { "مشتری" }, 14f, p.text, true).apply { maxLines = 1 })
+        addView(tv(sub, 11f, p.sub).apply { maxLines = 1; setPadding(0, dp(2), 0, 0) })
+      }, LinearLayout.LayoutParams(0, -2, 1f))
+      addView(LinearLayout(context).apply {
+        orientation = LinearLayout.VERTICAL; gravity = Gravity.END
+        addView(tv(o.amount.fa(), 13f, p.text, true))
+        addView(statusChip(o, 10f), LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(4) })
+      })
+      setOnClickListener { showOrder(o) }
     }
   }
 
+  private fun group(rows: List<Order>): View = LinearLayout(this).apply {
+    orientation = LinearLayout.VERTICAL; background = pill(p.card, 20, 1, p.line)
+    rows.forEachIndexed { i, o ->
+      if (i > 0) addView(View(context).apply { setBackgroundColor(p.line) }, LinearLayout.LayoutParams(-1, dp(1)).apply { marginStart = dp(70); marginEnd = dp(14) })
+      addView(txRow(o))
+    }
+  }
+
+  private fun scroller(box: LinearLayout): SwipeRefreshLayout {
+    val sw = SwipeRefreshLayout(this).apply {
+      addView(ScrollView(context).apply { isVerticalScrollBarEnabled = false; addView(box) })
+      setOnRefreshListener { load(true) }; setColorSchemeColors(0xFFFFCC00.toInt())
+    }
+    swipe = sw; return sw
+  }
+
+  // ---------- home ----------
+  private fun homeView(): View {
+    val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(12), dp(16), dp(24)) }
+    homeBox = box; fillHome(); return scroller(box)
+  }
+
+  private fun fillHome() {
+    val box = homeBox ?: return
+    box.removeAllViews()
+    val cur = orders.firstOrNull()?.cur.orEmpty()
+    val sums = DoubleArray(7)
+    var paid = 0; var waiting = 0; var unfinished = 0
+    for (o in orders) {
+      val d = daysAgo(o.created); if (d < 0 || d > 6) continue
+      if (o.kind == "ok") sums[d] += o.total
+      if (d == 0) when (o.kind) { "ok" -> paid++; "info" -> waiting++; else -> unfinished++ }
+    }
+    val header = LinearLayout(this).apply {
+      gravity = Gravity.CENTER_VERTICAL
+      addView(circle(46, p.accent, tv(s.user.take(1).uppercase().ifEmpty { "V" }, 18f, p.onAccent, true)))
+      addView(LinearLayout(context).apply {
+        orientation = LinearLayout.VERTICAL; setPadding(dp(12), 0, dp(8), 0)
+        addView(tv("سلام", 12f, p.sub)); addView(tv(s.user.ifEmpty { "مدیر سایت" }, 15f, p.text, true))
+      }, LinearLayout.LayoutParams(0, -2, 1f))
+      addView(iconBtn(R.drawable.i_bell, p.text, p.card) { toast("بررسی خودکار سفارش‌ها هر ${s.every.toString().fa()} دقیقه") }, LinearLayout.LayoutParams(dp(42), dp(42)).apply { marginEnd = dp(8) })
+      addView(iconBtn(R.drawable.i_refresh, p.text, p.card) { load(true) }, LinearLayout.LayoutParams(dp(42), dp(42)))
+    }
+    box.addView(header)
+    // sales card
+    fun mini(n: Int, t: String, kind: String) = LinearLayout(this).apply {
+      orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; background = pill(0x22000000, 14); setPadding(dp(6), dp(9), dp(6), dp(9))
+      addView(tv(n.toString().fa(), 18f, p.onAccent, true).apply { gravity = Gravity.CENTER })
+      addView(tv(t, 10f, p.onAccent).apply { gravity = Gravity.CENTER })
+      setOnClickListener { openOrders(kind) }
+    }
+    val trend: View? = if (sums[1] > 0) {
+      val pct = Math.round((sums[0] - sums[1]) / sums[1] * 100).toInt()
+      LinearLayout(this).apply {
+        gravity = Gravity.CENTER_VERTICAL; background = pill(0x22000000, 12); setPadding(dp(8), dp(3), dp(10), dp(3))
+        addView(glyph(if (pct >= 0) R.drawable.i_up else R.drawable.i_down, p.onAccent), LinearLayout.LayoutParams(dp(16), dp(16)))
+        addView(tv("${Math.abs(pct)}٪".fa() + " نسبت به دیروز", 10f, p.onAccent, true).apply { setPadding(dp(4), 0, 0, 0) })
+      }
+    } else null
+    box.addView(LinearLayout(this).apply {
+      orientation = LinearLayout.VERTICAL; background = pill(p.accent, 26); setPadding(dp(18), dp(16), dp(18), dp(16))
+      addView(LinearLayout(context).apply {
+        gravity = Gravity.CENTER_VERTICAL
+        addView(tv("فروش امروز", 12f, p.onAccent), LinearLayout.LayoutParams(0, -2, 1f)); if (trend != null) addView(trend)
+      })
+      addView(tv(moneyText(sums[0], cur), 28f, p.onAccent, true).apply { setPadding(0, dp(4), 0, dp(14)) })
+      addView(LinearLayout(context).apply {
+        addView(mini(paid, "موفق", "ok"), LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(8) })
+        addView(mini(waiting, "در حال پرداخت", "info"), LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(8) })
+        addView(mini(unfinished, "ناتمام", "muted"), LinearLayout.LayoutParams(0, -2, 1f))
+      })
+    }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(16) })
+    // quick actions
+    fun quick(res: Int, name: String, f: () -> Unit) = LinearLayout(this).apply {
+      orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER
+      addView(circle(54, p.card, glyph(res, p.text)).apply { background = pill(p.card, 27, 1, p.line) })
+      addView(tv(name, 11f, p.text).apply { gravity = Gravity.CENTER; setPadding(0, dp(6), 0, 0) })
+      setOnClickListener { f() }
+    }
+    box.addView(LinearLayout(this).apply {
+      addView(quick(R.drawable.i_list, "همه سفارش‌ها") { openOrders("all") }, LinearLayout.LayoutParams(0, -2, 1f))
+      addView(quick(R.drawable.i_x, "ناتمام‌ها") { openOrders("muted") }, LinearLayout.LayoutParams(0, -2, 1f))
+      addView(quick(R.drawable.i_clock, "در حال پرداخت") { openOrders("info") }, LinearLayout.LayoutParams(0, -2, 1f))
+      addView(quick(R.drawable.i_search, "جستجو") { openOrders("all", true) }, LinearLayout.LayoutParams(0, -2, 1f))
+    }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(18) })
+    // seven-day chart
+    val labels = (0..6).map { d -> weekLetter(System.currentTimeMillis() - d * 86_400_000L) }
+    box.addView(LinearLayout(this).apply {
+      orientation = LinearLayout.VERTICAL; background = pill(p.card, 22, 1, p.line); setPadding(dp(16), dp(14), dp(16), dp(10))
+      addView(LinearLayout(context).apply {
+        gravity = Gravity.CENTER_VERTICAL
+        addView(tv("فروش ۷ روز اخیر", 13f, p.text, true), LinearLayout.LayoutParams(0, -2, 1f))
+        addView(tv(moneyText(sums.sum(), cur), 12f, p.sub))
+      })
+      addView(WeekChart(context, sums, labels, p.accent, if (p.dark) 0xFF3A3A40.toInt() else 0xFFE8E9EC.toInt(), p.sub), LinearLayout.LayoutParams(-1, dp(130)).apply { topMargin = dp(10) })
+    }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(18) })
+    // latest orders
+    box.addView(LinearLayout(this).apply {
+      gravity = Gravity.CENTER_VERTICAL
+      addView(tv("آخرین سفارش‌ها", 15f, p.text, true), LinearLayout.LayoutParams(0, -2, 1f))
+      addView(tv("مشاهده همه", 12f, if (p.dark) p.accent else 0xFF8A6A00.toInt(), true).apply { setOnClickListener { openOrders("all") }; setPadding(dp(8), dp(4), 0, dp(4)) })
+    }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(22); bottomMargin = dp(8) })
+    if (orders.isEmpty()) box.addView(tv("هنوز سفارشی ثبت نشده", 13f, p.sub).apply { gravity = Gravity.CENTER; setPadding(0, dp(24), 0, dp(24)) })
+    else box.addView(group(orders.take(5)))
+  }
+
+  // ---------- orders ----------
   private val filters = listOf("all" to "همه", "ok" to "موفق", "info" to "در حال پرداخت", "muted" to "ناتمام", "bad" to "ناموفق")
+
+  private fun ordersView(): View {
+    val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(4), dp(16), dp(24)) }
+    listBox = box
+    val edit = EditText(this).apply {
+      hint = "جستجو: نام، شماره سفارش، موبایل یا محصول"; textSize = 13f; setTextColor(p.text); setHintTextColor(p.sub); typeface = font(); setSingleLine()
+      background = null; setPadding(dp(8), 0, dp(8), 0); setText(query); inputType = InputType.TYPE_CLASS_TEXT
+      addTextChangedListener(object : TextWatcher {
+        override fun afterTextChanged(e: Editable?) { query = e?.toString().orEmpty(); renderOrders() }
+        override fun beforeTextChanged(a: CharSequence?, b: Int, c: Int, d: Int) {}
+        override fun onTextChanged(a: CharSequence?, b: Int, c: Int, d: Int) {}
+      })
+    }
+    searchBox = edit
+    chipBox = LinearLayout(this).apply { setPadding(dp(12), dp(4), dp(12), dp(10)) }
+    val top = LinearLayout(this).apply {
+      orientation = LinearLayout.VERTICAL
+      addView(LinearLayout(context).apply {
+        gravity = Gravity.CENTER_VERTICAL; setPadding(dp(20), dp(14), dp(16), dp(10))
+        addView(tv("سفارش‌ها", 22f, p.text, true), LinearLayout.LayoutParams(0, -2, 1f))
+        addView(iconBtn(R.drawable.i_share, p.text, p.card) { shareCsv() }, LinearLayout.LayoutParams(dp(42), dp(42)))
+      })
+      addView(LinearLayout(context).apply {
+        gravity = Gravity.CENTER_VERTICAL; background = pill(p.card, 16, 1, p.line); setPadding(dp(14), 0, dp(10), 0)
+        addView(glyph(R.drawable.i_search, p.sub), LinearLayout.LayoutParams(dp(20), dp(20)))
+        addView(edit, LinearLayout.LayoutParams(0, dp(46), 1f))
+        addView(glyph(R.drawable.i_close, p.sub).apply { setOnClickListener { edit.setText("") } }, LinearLayout.LayoutParams(dp(20), dp(20)))
+      }, LinearLayout.LayoutParams(-1, -2).apply { marginStart = dp(16); marginEnd = dp(16) })
+      addView(HorizontalScrollView(context).apply { isHorizontalScrollBarEnabled = false; setPadding(0, dp(12), 0, 0); addView(chipBox) })
+    }
+    renderChips(); renderOrders()
+    return LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; addView(top); addView(scroller(box), LinearLayout.LayoutParams(-1, 0, 1f)) }
+  }
 
   private fun renderChips() {
     val box = chipBox ?: return
@@ -197,56 +382,135 @@ class MainActivity : Activity() {
       val on = filter == key
       val chip = tv("$name ${n.toString().fa()}", 12f, if (on) p.onAccent else p.text, on).apply {
         background = pill(if (on) p.accent else p.card, 18, 1, if (on) p.accent else p.line); setPadding(dp(14), dp(7), dp(14), dp(7))
-        setOnClickListener { filter = key; renderChips(); render() }
+        setOnClickListener { filter = key; renderChips(); renderOrders() }
       }
       box.addView(chip, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(8) })
     }
   }
 
-  private fun render() {
+  private fun renderOrders() {
     val box = listBox ?: return
     box.removeAllViews()
-    val shown = orders.filter { filter == "all" || it.kind == filter }
-    if (shown.isEmpty()) box.addView(tv("سفارشی پیدا نشد", 14f, p.sub).apply { gravity = Gravity.CENTER; setPadding(0, dp(60), 0, 0) })
-    shown.forEach { box.addView(card(it), LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) }) }
+    val shown = visibleOrders()
+    if (shown.isEmpty()) {
+      box.addView(LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; setPadding(0, dp(70), 0, 0)
+        addView(circle(72, p.card, glyph(R.drawable.i_bag, p.sub)))
+        addView(tv(if (orders.isEmpty()) "هنوز سفارشی نیست" else "سفارشی پیدا نشد", 14f, p.sub).apply { gravity = Gravity.CENTER; setPadding(0, dp(12), 0, 0) })
+      })
+      return
+    }
+    var label = ""; var bucket = mutableListOf<Order>()
+    fun flush() { if (bucket.isEmpty()) return
+      box.addView(tv(label, 12f, p.sub, true).apply { setPadding(dp(6), dp(14), 0, dp(8)) })
+      box.addView(group(bucket)); bucket = mutableListOf() }
+    for (o in shown) { val d = dayLabel(o.created); if (d != label) { flush(); label = d }; bucket.add(o) }
+    flush()
   }
 
-  private fun statusChip(o: Order): TextView {
-    val (fg, bg) = p.chip(o.kind)
-    return tv(o.label, 11f, fg, true).apply { background = pill(bg, 12); setPadding(dp(10), dp(3), dp(10), dp(3)) }
+  // ---------- settings ----------
+  private fun settingsView(): View {
+    val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(8), dp(16), dp(28)) }
+    box.addView(tv("تنظیمات", 22f, p.text, true).apply { setPadding(dp(4), dp(6), 0, dp(12)) })
+    box.addView(LinearLayout(this).apply {
+      gravity = Gravity.CENTER_VERTICAL; background = pill(p.card, 22, 1, p.line); setPadding(dp(16), dp(16), dp(16), dp(16))
+      addView(circle(52, p.accent, tv(s.user.take(1).uppercase().ifEmpty { "V" }, 20f, p.onAccent, true)))
+      addView(LinearLayout(context).apply {
+        orientation = LinearLayout.VERTICAL; setPadding(dp(14), 0, 0, 0)
+        addView(tv(s.user.ifEmpty { "مدیر سایت" }, 15f, p.text, true)); addView(tv(s.base.removePrefix("https://").removePrefix("http://"), 12f, p.sub))
+      }, LinearLayout.LayoutParams(0, -2, 1f))
+    })
+    box.addView(section("اعلان‌ها"))
+    box.addView(card(listOf(
+      setRow(R.drawable.i_bell, "بررسی خودکار سفارش‌ها", "هر ${s.every.toString().fa()} دقیقه؛ اعلان سفارش جدید و تغییر وضعیت") {
+        val opts = intArrayOf(2, 5, 10, 15)
+        AlertDialog.Builder(this).setTitle("هر چند دقیقه بررسی شود؟").setItems(opts.map { "هر ${it.toString().fa()} دقیقه" + if (it == 5) " (پیشنهادی)" else "" }.toTypedArray()) { _, i ->
+          s.every = opts[i]; Alarms.schedule(this); toast("ذخیره شد"); selectTab(2)
+        }.show().also { fontify(it) }
+      },
+      setRow(R.drawable.i_lock, "اجازه اجرا در پس‌زمینه", "برای رسیدن به‌موقع اعلان‌ها با صفحه خاموش") { askBattery() })))
+    box.addView(section("پیام خودکار برای سفارش ناتمام"))
+    box.addView(card(listOf(
+      switchRow(R.drawable.i_send, "ارسال خودکار پیام پیگیری", if (s.auto) "روشن · بعد از ${s.autoDelay.toString().fa()} دقیقه" else "خاموش", s.auto) { on ->
+        if (!on) { s.auto = false; toast("ارسال خودکار خاموش شد"); selectTab(2) }
+        else if (needSms().isNotEmpty()) { requestPermissions(needSms().toTypedArray(), 4); toast("اجازه پیامک را بدهید") }
+        else enableAuto()
+      },
+      setRow(R.drawable.i_clock, "زمان انتظار", "${s.autoDelay.toString().fa()} دقیقه بعد از ثبت سفارش") {
+        val opts = intArrayOf(5, 10, 15, 20, 30)
+        AlertDialog.Builder(this).setTitle("چند دقیقه صبر کند؟").setItems(opts.map { "${it.toString().fa()} دقیقه" + if (it == 10) " (پیشنهادی)" else "" }.toTypedArray()) { _, i -> s.autoDelay = opts[i]; toast("ذخیره شد"); selectTab(2) }.show().also { fontify(it) }
+      },
+      setRow(R.drawable.i_edit, "پیام ارسالی", Templates.load(this).let { it[s.autoTpl.coerceIn(0, it.size - 1)].title }) {
+        val t = Templates.load(this)
+        AlertDialog.Builder(this).setTitle("کدام پیام ارسال شود؟").setItems(t.map { it.title }.toTypedArray()) { _, i -> s.autoTpl = i; toast("ذخیره شد"); selectTab(2) }.show().also { fontify(it) }
+      },
+      setRow(R.drawable.i_list, "گزارش پیام‌های خودکار", "${s.autoLog().size.toString().fa()} پیام ارسال شده") {
+        val log = s.autoLog()
+        AlertDialog.Builder(this).setTitle("پیام‌های خودکار").setMessage(if (log.isEmpty()) "هنوز پیامی ارسال نشده است" else log.joinToString("\n\n")).setPositiveButton("باشه", null).show().also { fontify(it) }
+      })))
+    box.addView(tv("اگر سفارش تکمیل شود، یا همان مشتری بعدش سفارش دیگری را تکمیل کند، پیام ارسال نمی‌شود. به هر شماره حداکثر هر ۶ ساعت یک پیام می‌رود و فقط سفارش‌های بعد از روشن شدن این گزینه پیام می‌گیرند.", 11f, p.sub).apply { setPadding(dp(6), dp(8), dp(6), 0) })
+    box.addView(section("پیام‌ها"))
+    box.addView(card(listOf(
+      setRow(R.drawable.i_edit, "قالب‌های پیام", "${Templates.load(this).size.toString().fa()} قالب آماده؛ متغیرها: نام، سفارش، محصول") { showTemplates() },
+      setRow(R.drawable.i_sms, "سیم‌کارت ارسال پیامک", "سیم‌کارت ${(s.sim + 1).toString().fa()}") {
+        AlertDialog.Builder(this).setTitle("پیامک از کدام سیم‌کارت؟").setItems(arrayOf("سیم‌کارت ۱", "سیم‌کارت ۲")) { _, i -> s.sim = i; toast("ذخیره شد"); selectTab(2) }.show().also { fontify(it) }
+      })))
+    box.addView(section("ظاهر و عیب‌یابی"))
+    box.addView(card(listOf(
+      setRow(R.drawable.i_moon, "حالت نمایش", listOf("هماهنگ با گوشی", "روشن", "تاریک")[s.theme]) {
+        AlertDialog.Builder(this).setTitle("حالت نمایش").setItems(arrayOf("هماهنگ با گوشی", "روشن", "تاریک")) { _, i -> s.theme = i; recreate() }.show().also { fontify(it) }
+      },
+      setRow(R.drawable.i_info, "گزارش اتصال به سایت", "برای عیب‌یابی") { showReport() })))
+    box.addView(section("درباره"))
+    box.addView(card(listOf(
+      setRow(R.drawable.i_globe, "وب‌سایت سازنده", "myhadipour.ir") { Actions.web(this, "https://www.myhadipour.ir") },
+      setRow(R.drawable.i_heart, "حمایت از سازنده", "donito.me/hadipour") { Actions.web(this, "https://donito.me/hadipour") },
+      setRow(R.drawable.i_info, "VP Order", "نسخه ۱.۰ · ساخته حسین هادی‌پور", false, null))))
+    box.addView(card(listOf(setRow(R.drawable.i_logout, "خروج از حساب", "", true) {
+      AlertDialog.Builder(this).setTitle("خروج از حساب").setMessage("برای دیدن سفارش‌ها باید دوباره وارد شوید.")
+        .setPositiveButton("خروج") { _, _ -> Site.logout(this); shell = false; orders = emptyList(); showLogin() }.setNegativeButton("انصراف", null).show().also { fontify(it) }
+    })), LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(18) })
+    return ScrollView(this).apply { isVerticalScrollBarEnabled = false; addView(box) }
   }
 
-  private fun card(o: Order): View {
-    val first = o.items.firstOrNull() ?: ""
-    val more = if (o.items.size > 1) " و ${(o.items.size - 1).toString().fa()} مورد دیگر" else ""
-    val row1 = LinearLayout(this).apply {
-      gravity = Gravity.CENTER_VERTICAL
-      addView(tv("#" + o.number.fa(), 15f, p.text, true), LinearLayout.LayoutParams(0, -2, 1f))
-      addView(statusChip(o))
+  private fun enableAuto() { s.auto = true; s.autoSince = System.currentTimeMillis(); Alarms.schedule(this); toast("ارسال خودکار روشن شد"); selectTab(2) }
+
+  private fun switchRow(res: Int, title: String, sub: String, on: Boolean, f: (Boolean) -> Unit): View = LinearLayout(this).apply {
+    gravity = Gravity.CENTER_VERTICAL; setPadding(dp(14), dp(12), dp(14), dp(12))
+    addView(circle(38, p.field, glyph(res, p.text)))
+    addView(LinearLayout(context).apply {
+      orientation = LinearLayout.VERTICAL; setPadding(dp(12), 0, dp(8), 0)
+      addView(tv(title, 14f, p.text, true)); addView(tv(sub, 11f, p.sub).apply { setPadding(0, dp(2), 0, 0) })
+    }, LinearLayout.LayoutParams(0, -2, 1f))
+    addView(Switch(context).apply { isChecked = on; setOnCheckedChangeListener { _, v -> f(v) } })
+  }
+
+  private fun section(t: String) = tv(t, 12f, p.sub, true).apply { setPadding(dp(6), dp(18), 0, dp(8)) }
+
+  private fun card(rows: List<View>): LinearLayout = LinearLayout(this).apply {
+    orientation = LinearLayout.VERTICAL; background = pill(p.card, 20, 1, p.line)
+    rows.forEachIndexed { i, r ->
+      if (i > 0) addView(View(context).apply { setBackgroundColor(p.line) }, LinearLayout.LayoutParams(-1, dp(1)).apply { marginStart = dp(62); marginEnd = dp(14) })
+      addView(r)
     }
-    val row3 = LinearLayout(this).apply {
-      gravity = Gravity.CENTER_VERTICAL
-      addView(tv(o.amount.fa(), 13f, p.text, true), LinearLayout.LayoutParams(0, -2, 1f))
-      addView(tv(o.date.fa(), 12f, p.sub))
-    }
-    val row4 = LinearLayout(this).apply {
-      gravity = Gravity.CENTER_VERTICAL
-      addView(tv(if (o.phone.isNotEmpty()) o.phone.fa() else "بدون شماره", 13f, if (o.phone.isNotEmpty()) p.text else p.sub), LinearLayout.LayoutParams(0, -2, 1f))
-      if (o.phone.isNotEmpty()) {
-        addView(iconBtn(R.drawable.i_sms, p.onAccent, p.accent, 36) { sendSmsDialog(o) }, LinearLayout.LayoutParams(dp(36), dp(36)).apply { marginEnd = dp(8) })
-        addView(iconBtn(R.drawable.i_phone, p.onAccent, p.accent, 36) { Actions.call(this@MainActivity, o.phone) }, LinearLayout.LayoutParams(dp(36), dp(36)))
-      }
-    }
-    return LinearLayout(this).apply {
-      orientation = LinearLayout.VERTICAL; background = pill(p.card, 18, 1, p.line); setPadding(dp(16), dp(14), dp(16), dp(14)); elevation = 0f
-      addView(row1)
-      addView(tv(o.name.ifEmpty { o.email }, 14f, p.text).apply { setPadding(0, dp(6), 0, 0) })
-      addView(tv(first + more, 12f, p.sub, false).apply { maxLines = 1; setPadding(0, dp(2), 0, dp(8)) })
-      addView(row3)
-      addView(View(context).apply { setBackgroundColor(p.line) }, LinearLayout.LayoutParams(-1, dp(1)).apply { topMargin = dp(10); bottomMargin = dp(10) })
-      addView(row4)
-      setOnClickListener { showOrder(o) }
-    }
+  }
+
+  private fun setRow(res: Int, title: String, sub: String = "", danger: Boolean = false, f: (() -> Unit)? = null): View = LinearLayout(this).apply {
+    gravity = Gravity.CENTER_VERTICAL; setPadding(dp(14), dp(12), dp(14), dp(12))
+    val fg = if (danger) p.red else p.text
+    addView(circle(38, if (danger) p.chip("bad").second else p.field, glyph(res, fg)))
+    addView(LinearLayout(context).apply {
+      orientation = LinearLayout.VERTICAL; setPadding(dp(12), 0, dp(8), 0)
+      addView(tv(title, 14f, fg, true))
+      if (sub.isNotEmpty()) addView(tv(sub, 11f, p.sub).apply { setPadding(0, dp(2), 0, 0) })
+    }, LinearLayout.LayoutParams(0, -2, 1f))
+    if (f != null) { addView(glyph(R.drawable.i_chevron, p.sub), LinearLayout.LayoutParams(dp(18), dp(18))); setOnClickListener { f() } }
+  }
+
+  private fun showReport() {
+    val box = EditText(this).apply { setText(Site.report.ifEmpty { "هنوز گزارشی ثبت نشده" }); textSize = 11f; setTextColor(p.text); typeface = font(); setTextIsSelectable(true); background = pill(p.field, 14, 1, p.line); setPadding(dp(12), dp(10), dp(12), dp(10)) }
+    AlertDialog.Builder(this).setTitle("گزارش اتصال").setView(FrameLayout(this).apply { setPadding(dp(16), dp(8), dp(16), 0); addView(ScrollView(context).apply { addView(box) }) })
+      .setPositiveButton("کپی") { _, _ -> copy(Site.report) }.setNegativeButton("بستن", null).show().also { fontify(it) }
   }
 
   // ---------- order sheet ----------
@@ -285,10 +549,18 @@ class MainActivity : Activity() {
       col.addView(View(this).apply { setBackgroundColor(p.line) }, LinearLayout.LayoutParams(-1, dp(1)).apply { topMargin = dp(12); bottomMargin = dp(6) })
       col.addView(line("مشتری", o.name.ifEmpty { "—" }))
       col.addView(line("ایمیل", o.email.ifEmpty { "—" }))
+      val same = orders.count { it.email.isNotEmpty() && it.email == o.email }
+      if (same > 1) col.addView(line("سابقه", "${same.toString().fa()} سفارش از این مشتری"))
       col.addView(line("موبایل", if (o.phone.isEmpty()) "ثبت نشده" else o.phone.fa()))
       col.addView(line("مبلغ", o.amount.fa()))
       col.addView(line("زمان", o.date.fa()))
+      if (o.gateway.isNotEmpty()) col.addView(line("درگاه", o.gateway))
+      if (o.transaction.isNotEmpty()) col.addView(line("شناسه پرداخت", o.transaction.fa()))
       o.items.forEach { col.addView(line("محصول", it)) }
+      if (o.notes.isNotEmpty()) {
+        col.addView(tv("یادداشت‌ها", 12f, p.sub).apply { setPadding(0, dp(10), 0, dp(2)) })
+        o.notes.forEach { col.addView(tv("• $it", 12f, p.text).apply { setPadding(0, dp(2), 0, dp(2)) }) }
+      }
       fun row(vararg b: View) = LinearLayout(this).apply {
         b.forEach { addView(it, LinearLayout.LayoutParams(0, dp(46), 1f).apply { marginStart = dp(4); marginEnd = dp(4) }) }
       }
@@ -297,11 +569,14 @@ class MainActivity : Activity() {
       col.addView(row(btn("ارسال مجدد رسید", p.card, p.text, R.drawable.i_mail, 1, p.line) { resend(o) },
         btn("باز کردن در سایت", p.card, p.text, R.drawable.i_globe, 1, p.line) { Actions.web(this, o.adminUrl) }), gap)
       if (o.phone.isNotEmpty()) col.addView(row(btn("تماس", p.card, p.text, R.drawable.i_phone, 1, p.line) { Actions.call(this, o.phone) },
-        btn("پیام", p.card, p.text, R.drawable.i_sms, 1, p.line) { sendSmsDialog(o) },
-        btn("کپی", p.card, p.text, R.drawable.i_copy, 1, p.line) { copy(o.phone) }), gap)
+        btn("پیامک", p.card, p.text, R.drawable.i_sms, 1, p.line) { sendSmsDialog(o) },
+        btn("واتساپ", p.card, p.text, R.drawable.i_send, 1, p.line) { whatsapp(o) }), gap)
+      col.addView(row(
+        btn("کپی شماره", p.card, p.text, R.drawable.i_copy, 1, p.line) { if (o.phone.isNotEmpty()) copy(o.phone) else toast("شماره ثبت نشده") },
+        btn("ایمیل", p.card, p.text, R.drawable.i_mail, 1, p.line) { if (o.email.isNotEmpty()) mailTo(o) else toast("ایمیل ثبت نشده") }), gap)
     }
     build(first)
-    io.execute { try { val full = Site.detail(this, first); ui.post { if (d.isShowing) { build(full); render() } } } catch (e: Exception) { } }
+    io.execute { try { val full = Site.detail(this, first); ui.post { if (d.isShowing) { build(full); refreshViews() } } } catch (e: Exception) { } }
   }
 
   private fun copy(t: String) {
@@ -334,85 +609,112 @@ class MainActivity : Activity() {
   }
 
   // ---------- SMS ----------
-  private fun sendSmsDialog(o: Order) {
-    val edit = EditText(this).apply {
-      setText(s.sms); textSize = 14f; setTextColor(p.text); typeface = font(); minLines = 5; gravity = Gravity.TOP or Gravity.START
-      background = pill(p.field, 14, 1, p.line); setPadding(dp(14), dp(12), dp(14), dp(12))
-    }
-    val frame = FrameLayout(this).apply { setPadding(dp(20), dp(8), dp(20), 0); addView(edit) }
-    AlertDialog.Builder(this).setTitle("پیام برای " + o.phone.fa()).setView(frame)
-      .setPositiveButton("ارسال از سیم‌کارت اول") { _, _ -> s.sms = edit.text.toString(); sendSms(o.phone, edit.text.toString()) }
-      .setNegativeButton("انصراف", null).show().also { fontify(it) }
+  private fun inputBox(init: String, lines: Int = 1) = EditText(this).apply {
+    setText(init); textSize = 14f; setTextColor(p.text); setHintTextColor(p.sub); typeface = font(); minLines = lines
+    gravity = Gravity.TOP or Gravity.START; background = pill(p.field, 14, 1, p.line); setPadding(dp(14), dp(12), dp(14), dp(12))
   }
 
-  private fun sendSms(phone: String, text: String) {
-    val need = listOf(Manifest.permission.SEND_SMS, Manifest.permission.READ_PHONE_STATE).filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
-    if (need.isNotEmpty()) { pendingSms = phone to text; requestPermissions(need.toTypedArray(), 2); return }
-    try { Actions.sendSms(this, phone, text); toast("پیام ارسال شد") }
-    catch (e: Exception) { toast("ارسال مستقیم ممکن نشد؛ برنامه پیام باز می‌شود"); Actions.smsApp(this, phone, text) }
+  // pick a ready-made message (filled with this order's details), edit it, then send by SMS or WhatsApp
+  private fun sendSmsDialog(o: Order) {
+    val tpls = Templates.load(this)
+    var pick = Templates.forKind(o.kind).coerceAtMost(tpls.size - 1)
+    val edit = inputBox(Templates.fill(tpls[pick].text, o), 5)
+    val chips = LinearLayout(this)
+    fun paint() { for (i in 0 until chips.childCount) { val c = chips.getChildAt(i) as TextView; val on = i == pick; c.setTextColor(if (on) p.onAccent else p.text); c.background = pill(if (on) p.accent else p.field, 16) } }
+    tpls.forEachIndexed { i, t ->
+      chips.addView(tv(t.title, 12f, p.text).apply { setPadding(dp(12), dp(6), dp(12), dp(6)); setOnClickListener { pick = i; edit.setText(Templates.fill(t.text, o)); paint() } }, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(6) })
+    }
+    val body = LinearLayout(this).apply {
+      orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(8), dp(20), 0)
+      addView(HorizontalScrollView(context).apply { isHorizontalScrollBarEnabled = false; addView(chips) }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
+      addView(edit)
+      addView(tv("ارسال از سیم‌کارت ${(s.sim + 1).toString().fa()} · تغییر در تنظیمات", 11f, p.sub).apply { setPadding(0, dp(8), 0, 0) })
+    }
+    AlertDialog.Builder(this).setTitle("پیام برای " + o.name.ifEmpty { o.phone.fa() }).setView(body)
+      .setPositiveButton("ارسال پیامک") { _, _ -> sendSms(o, edit.text.toString()) }
+      .setNeutralButton("واتساپ") { _, _ -> Actions.whatsapp(this, o.phone, edit.text.toString()); s.markContacted(o.id); refreshViews() }
+      .setNegativeButton("انصراف", null).show().also { fontify(it); paint() }
+  }
+
+  private fun whatsapp(o: Order) {
+    val tpl = Templates.load(this); Actions.whatsapp(this, o.phone, Templates.fill(tpl[Templates.forKind(o.kind).coerceAtMost(tpl.size - 1)].text, o)); s.markContacted(o.id); refreshViews()
+  }
+
+  private fun mailTo(o: Order) {
+    val tpl = Templates.load(this)
+    Actions.email(this, o.email, "Video-Plugins.ir · سفارش ${o.number}", Templates.fill(tpl[Templates.forKind(o.kind).coerceAtMost(tpl.size - 1)].text, o))
+  }
+
+  private fun needSms() = listOf(Manifest.permission.SEND_SMS, Manifest.permission.READ_PHONE_STATE).filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
+
+  private fun sendSms(o: Order, text: String) {
+    val need = needSms()
+    if (need.isNotEmpty()) { pendingSms = Triple(o.phone, text, o.id); requestPermissions(need.toTypedArray(), 2); return }
+    try { Actions.sendSms(this, o.phone, text, s.sim); s.markContacted(o.id); toast("پیام ارسال شد"); refreshViews() }
+    catch (e: Exception) { toast("ارسال مستقیم ممکن نشد؛ برنامه پیام باز می‌شود"); Actions.smsApp(this, o.phone, text) }
   }
 
   override fun onRequestPermissionsResult(code: Int, perms: Array<out String>, res: IntArray) {
     super.onRequestPermissionsResult(code, perms, res)
+    if (code == 4) {
+      if (checkSelfPermission(Manifest.permission.SEND_SMS) == PackageManager.PERMISSION_GRANTED) enableAuto() else { toast("بدون اجازه پیامک، ارسال خودکار ممکن نیست"); selectTab(2) }
+      return
+    }
     if (code != 2) return
     val job = pendingSms ?: return; pendingSms = null
-    if (checkSelfPermission(Manifest.permission.SEND_SMS) == PackageManager.PERMISSION_GRANTED) sendSms(job.first, job.second)
+    val o = orders.firstOrNull { it.id == job.third }
+    if (checkSelfPermission(Manifest.permission.SEND_SMS) == PackageManager.PERMISSION_GRANTED && o != null) sendSms(o, job.second)
     else Actions.smsApp(this, job.first, job.second)
   }
 
-  // ---------- settings ----------
-  private fun showSettings() {
-    val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(20), dp(20), dp(24)) }
-    val d = sheet(col)
-    col.addView(tv("تنظیمات", 17f, p.text, true).apply { setPadding(0, 0, 0, dp(10)) })
-    col.addView(Switch(this).apply {
-      text = "اعلان فوری سفارش‌ها"; typeface = font(); setTextColor(p.text); isChecked = s.watch; setPadding(0, dp(8), 0, dp(2))
-      setOnCheckedChangeListener { _, on ->
-        s.watch = on
-        try { WatchService.set(this@MainActivity, on) } catch (e: Exception) { toast("روشن نشد") }
-        if (on) askBattery()
-      }
-    })
-    col.addView(tv("سایت هر چند ثانیه بررسی می‌شود و برای سفارش جدید یا تغییر وضعیت فوری اعلان می‌آید، حتی با صفحه خاموش. برای سرعت بیشتر بهتر است روشن بماند.", 11f, p.sub).apply { setPadding(0, 0, 0, dp(12)) })
-    col.addView(btn("سرعت بررسی: هر ${s.every.toString().fa()} ثانیه", p.card, p.text, R.drawable.i_refresh, 1, p.line) {
-      d.dismiss()
-      val opts = intArrayOf(10, 15, 30, 60)
-      AlertDialog.Builder(this).setTitle("سرعت بررسی سایت")
-        .setItems(opts.map { "هر ${it.toString().fa()} ثانیه" + if (it == 15) " (پیشنهادی)" else "" }.toTypedArray()) { _, i ->
-          s.every = opts[i]; toast("ذخیره شد")
-        }.show().also { fontify(it) }
-    }, LinearLayout.LayoutParams(-1, dp(46)).apply { bottomMargin = dp(8) })
-    col.addView(btn("اجازه اجرا در پس‌زمینه", p.card, p.text, R.drawable.i_bell, 1, p.line) { askBattery() }, LinearLayout.LayoutParams(-1, dp(46)).apply { bottomMargin = dp(8) })
-    col.addView(btn("ویرایش متن پیام پیش‌فرض", p.card, p.text, R.drawable.i_sms, 1, p.line) { d.dismiss(); editSms() }, LinearLayout.LayoutParams(-1, dp(46)).apply { bottomMargin = dp(8) })
-    col.addView(btn("گزارش اتصال به سایت", p.card, p.text, R.drawable.i_globe, 1, p.line) {
-      d.dismiss()
-      val box = EditText(this).apply { setText(Site.report.ifEmpty { "هنوز گزارشی ثبت نشده" }); textSize = 11f; setTextColor(p.text); typeface = font(); setTextIsSelectable(true); isFocusable = true; background = pill(p.field, 14, 1, p.line); setPadding(dp(12), dp(10), dp(12), dp(10)) }
-      AlertDialog.Builder(this).setTitle("گزارش اتصال").setView(FrameLayout(this).apply { setPadding(dp(16), dp(8), dp(16), 0); addView(ScrollView(context).apply { addView(box) }) })
-        .setPositiveButton("کپی") { _, _ -> copy(Site.report) }.setNegativeButton("بستن", null).show().also { fontify(it) }
-    }, LinearLayout.LayoutParams(-1, dp(46)).apply { bottomMargin = dp(8) })
-    col.addView(btn("خروج از حساب", p.card, p.red, R.drawable.i_lock, 1, p.line) {
-      WatchService.set(this, false); Site.logout(this)
-      d.dismiss(); showLogin()
-    }, LinearLayout.LayoutParams(-1, dp(46)).apply { bottomMargin = dp(14) })
-    col.addView(tv("VP Order نسخه ۱.۰ · ${s.base.removePrefix("https://")}".fa(), 11f, p.sub).apply { gravity = Gravity.CENTER })
+  private fun visibleOrders(): List<Order> {
+    val q = en(query.trim())
+    return orders.filter { o ->
+      (filter == "all" || o.kind == filter) &&
+        (q.isEmpty() || en(o.name + " " + o.number + " " + o.phone + " " + o.email + " " + o.items.joinToString(" ")).contains(q))
+    }
   }
 
-  private fun editSms() {
-    val edit = EditText(this).apply {
-      setText(s.sms); textSize = 14f; setTextColor(p.text); typeface = font(); minLines = 5; gravity = Gravity.TOP or Gravity.START
-      background = pill(p.field, 14, 1, p.line); setPadding(dp(14), dp(12), dp(14), dp(12))
+  // the list on screen as a CSV text, shared to any app (Telegram, email, notes)
+  private fun shareCsv() {
+    val rows = visibleOrders()
+    if (rows.isEmpty()) { toast("سفارشی برای خروجی نیست"); return }
+    fun q(v: String) = "\"" + v.replace("\"", "\"\"") + "\""
+    val csv = StringBuilder("order,status,name,email,phone,amount,date,products\n")
+    rows.forEach { csv.append(listOf(it.number, it.label, it.name, it.email, it.phone, it.amount, dayLabel(it.created) + " " + timeOf(it.created), it.items.joinToString(" | ")).joinToString(",") { v -> q(v) }).append("\n") }
+    startActivity(android.content.Intent.createChooser(android.content.Intent(android.content.Intent.ACTION_SEND).setType("text/plain")
+      .putExtra(android.content.Intent.EXTRA_SUBJECT, "VP Order").putExtra(android.content.Intent.EXTRA_TEXT, csv.toString()), "اشتراک‌گذاری سفارش‌ها"))
+  }
+
+  // ---------- message templates ----------
+  private fun showTemplates() {
+    val list = Templates.load(this).toMutableList()
+    AlertDialog.Builder(this).setTitle("قالب‌های پیام").setItems((list.map { it.title } + "+ قالب جدید").toTypedArray()) { _, i -> editTemplate(list, if (i == list.size) -1 else i) }
+      .setNegativeButton("بستن", null).show().also { fontify(it) }
+  }
+
+  private fun editTemplate(list: MutableList<Templates.Tpl>, idx: Int) {
+    val title = inputBox(if (idx >= 0) list[idx].title else "").apply { hint = "عنوان قالب" }
+    val text = inputBox(if (idx >= 0) list[idx].text else "", 6).apply { hint = "متن پیام" }
+    val body = LinearLayout(this).apply {
+      orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(8), dp(20), 0)
+      addView(title, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) }); addView(text)
+      addView(tv("متغیرها: {name} نام مشتری · {order} شماره سفارش · {product} محصول · {amount} مبلغ", 11f, p.sub).apply { setPadding(0, dp(8), 0, 0) })
     }
-    AlertDialog.Builder(this).setTitle("متن پیام پیش‌فرض").setView(FrameLayout(this).apply { setPadding(dp(20), dp(8), dp(20), 0); addView(edit) })
-      .setPositiveButton("ذخیره") { _, _ -> s.sms = edit.text.toString() }
-      .setNeutralButton("بازگشت به متن اول") { _, _ -> s.sms = Store.DEFAULT_SMS }
-      .setNegativeButton("انصراف", null).show().also { fontify(it) }
+    val b = AlertDialog.Builder(this).setTitle(if (idx >= 0) "ویرایش قالب" else "قالب جدید").setView(body)
+      .setPositiveButton("ذخیره") { _, _ ->
+        val t = Templates.Tpl(title.text.toString().ifBlank { "قالب" }, text.text.toString())
+        if (idx >= 0) list[idx] = t else list.add(t); Templates.save(this, list); selectTab(2)
+      }.setNegativeButton("انصراف", null)
+    if (idx >= 0 && list.size > 1) b.setNeutralButton("حذف") { _, _ -> list.removeAt(idx); Templates.save(this, list); selectTab(2) }
+    b.show().also { fontify(it) }
   }
 
   private fun askBattery() {
     try {
-      if (Build.VERSION.SDK_INT >= 23 && !(getSystemService(Context.POWER_SERVICE) as PowerManager).isIgnoringBatteryOptimizations(packageName))
-        startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName")))
+      if (!(getSystemService(Context.POWER_SERVICE) as android.os.PowerManager).isIgnoringBatteryOptimizations(packageName))
+        startActivity(android.content.Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, android.net.Uri.parse("package:$packageName")))
       else toast("اجازه قبلا داده شده")
-    } catch (e: Exception) { toast("از تنظیمات گوشی، VP Order را از صرفه‌جویی باتری معاف کنید") }
+    } catch (e: Exception) { toast("از تنظیمات گوشی، VP Order را از محدودیت باتری معاف کنید") }
   }
 }

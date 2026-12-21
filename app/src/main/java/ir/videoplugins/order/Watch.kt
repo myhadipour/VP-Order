@@ -3,30 +3,27 @@ import android.app.*
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.net.Uri
 import android.os.Build
-import android.os.IBinder
-import android.os.PowerManager
-import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import androidx.work.*
 import java.util.concurrent.TimeUnit
 
 object Notifier {
   const val ORDERS = "orders_v2"
-  const val WATCH = "watch"
+  const val FOLLOW = "follow"
   private var logo: Bitmap? = null
 
   fun channels(ctx: Context) {
     if (Build.VERSION.SDK_INT < 26) return
     val m = ctx.getSystemService(NotificationManager::class.java)
-    m.deleteNotificationChannel("orders")
+    m.deleteNotificationChannel("orders"); m.deleteNotificationChannel("watch")
+    m.createNotificationChannel(NotificationChannel(FOLLOW, "پیام‌های خودکار", NotificationManager.IMPORTANCE_LOW))
     m.createNotificationChannel(NotificationChannel(ORDERS, "سفارش‌ها", NotificationManager.IMPORTANCE_HIGH).apply {
       enableVibration(true); vibrationPattern = longArrayOf(0, 180, 90, 180); setShowBadge(true)
     })
-    m.createNotificationChannel(NotificationChannel(WATCH, "بررسی لحظه‌ای", NotificationManager.IMPORTANCE_MIN))
   }
 
   private fun logo(ctx: Context): Bitmap? {
@@ -34,42 +31,137 @@ object Notifier {
     return logo
   }
 
-  // yellow VP tile as the large icon, white VP mark in the status bar, brand yellow as the accent colour
-  fun show(ctx: Context, id: Int, title: String, text: String) {
+  // quiet note that an automatic message was sent
+  fun info(ctx: Context, id: Int, title: String, text: String) {
+    channels(ctx)
+    val n = NotificationCompat.Builder(ctx, FOLLOW).setSmallIcon(R.drawable.ic_stat).setColor(0xFFFFCC00.toInt()).setContentTitle(title).setContentText(text)
+      .setAutoCancel(true).setPriority(NotificationCompat.PRIORITY_LOW).build()
+    try { ctx.getSystemService(NotificationManager::class.java).notify(id, n) } catch (e: SecurityException) { }
+  }
+
+  // yellow VP tile as the large icon, white mark in the status bar; call and message buttons when the phone number is known
+  fun show(ctx: Context, id: Int, title: String, text: String, o: Order? = null) {
     channels(ctx)
     val open = PendingIntent.getActivity(ctx, 0, Intent(ctx, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-    val n = NotificationCompat.Builder(ctx, ORDERS).setSmallIcon(R.drawable.ic_stat).setLargeIcon(logo(ctx)).setColor(0xFFFFCC00.toInt())
-      .setContentTitle(title).setContentText(text).setStyle(NotificationCompat.BigTextStyle().bigText(text).setSummaryText("VP Order"))
+    val b = NotificationCompat.Builder(ctx, ORDERS).setSmallIcon(R.drawable.ic_stat).setLargeIcon(logo(ctx)).setColor(0xFFFFCC00.toInt())
+      .setContentTitle(title).setContentText(text.lines().first()).setStyle(NotificationCompat.BigTextStyle().bigText(text).setSummaryText("VP Order"))
       .setCategory(NotificationCompat.CATEGORY_MESSAGE).setAutoCancel(true).setContentIntent(open).setWhen(System.currentTimeMillis()).setShowWhen(true)
-      .setPriority(NotificationCompat.PRIORITY_HIGH).setDefaults(NotificationCompat.DEFAULT_ALL).build()
-    try { ctx.getSystemService(NotificationManager::class.java).notify(id, n) } catch (e: SecurityException) { }
+      .setPriority(NotificationCompat.PRIORITY_HIGH).setDefaults(NotificationCompat.DEFAULT_ALL)
+    if (o != null && o.phone.isNotEmpty()) {
+      val flags = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+      val call = PendingIntent.getActivity(ctx, id * 3 + 1, Intent(Intent.ACTION_DIAL, Uri.parse("tel:${o.phone}")), flags)
+      val tpl = Templates.load(ctx); val body = Templates.fill(tpl[Templates.forKind(o.kind).coerceAtMost(tpl.size - 1)].text, o)
+      val sms = PendingIntent.getActivity(ctx, id * 3 + 2, Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:${o.phone}")).putExtra("sms_body", body), flags)
+      b.addAction(R.drawable.i_phone, "تماس", call).addAction(R.drawable.i_sms, "پیام", sms)
+    }
+    try { ctx.getSystemService(NotificationManager::class.java).notify(id, b.build()) } catch (e: SecurityException) { }
   }
 }
 
 object Checker {
-  // fetches the latest orders; compares with what was seen before and notifies about new orders and status changes
+  // looks at the latest orders and notifies about anything new since the last look
   @Synchronized
-  fun run(ctx: Context, notify: Boolean = true): List<Order>? {
+  fun run(ctx: Context, notify: Boolean = true, quick: Boolean = false): List<Order>? {
     val s = Store(ctx); if (s.token == null) return null
-    val list = Site.orders(ctx)
+    val list = Site.orders(ctx, quick)
     val known = s.known()
     if (notify && s.baselined) for (o in list.reversed()) {
       val old = known[o.id]
-      if (old == null) Notifier.show(ctx, o.id, "سفارش جدید #${o.number}", "${o.name} · ${o.amount}\n${o.label}")
-      else if (old != o.status()) Notifier.show(ctx, o.id, "سفارش #${o.number}: ${o.label}", "${o.name} · ${o.amount}")
+      val product = o.items.firstOrNull().orEmpty()
+      if (old == null) Notifier.show(ctx, o.id, "سفارش جدید #${o.number}", "${o.name} · ${o.amount}\n" + (if (product.isNotEmpty()) "$product\n" else "") + o.label, o)
+      else if (old != o.status()) Notifier.show(ctx, o.id, "سفارش #${o.number}: ${o.label}", "${o.name} · ${o.amount}" + (if (product.isNotEmpty()) "\n$product" else ""), o)
     }
     for (o in list) known[o.id] = o.status()
     s.saveKnown(known); s.baselined = true; s.saveOrders(list)
+    try { AutoFollow.run(ctx, list) } catch (e: Exception) { }
     return list
   }
 }
 
+// Sends the follow-up SMS to a customer whose order is still unfinished after the waiting time.
+// It stays silent when the customer paid (see FollowRule), when the customer was already messaged,
+// or when the number got an automatic message in the last 6 hours.
+object AutoFollow {
+  fun run(ctx: Context, list: List<Order>) {
+    val s = Store(ctx); if (!s.auto) return
+    val now = System.currentTimeMillis(); val wait = s.autoDelay * 60_000L
+    var nextDue: Long? = null
+    for (o in list.sortedBy { it.created }) {
+      if (!o.unfinished || o.phone.isEmpty() || s.contacted(o.id)) continue
+      if (o.created < s.autoSince || now - o.created > 3 * 3_600_000L) continue            // only fresh orders, never a backlog
+      if (FollowRule.skip(o, list)) continue                                              // they paid, or tried again later
+      if (list.any { it.sameCustomer(o) && s.contacted(it.id) && o.created - it.created < 3 * 3_600_000L }) continue   // already followed up
+      val due = o.created + wait
+      if (now < due) { nextDue = minOf(nextDue ?: due, due); continue }
+      if (now - s.lastAuto(FollowRule.phoneKey(o.phone)) < 6 * 3_600_000L || s.autoToday() >= 30) continue
+      try {
+        val tpl = Templates.load(ctx); val text = Templates.fill(tpl[s.autoTpl.coerceIn(0, tpl.size - 1)].text, o)
+        Actions.sendSms(ctx, o.phone, text, s.sim)
+        s.markContacted(o.id); s.markAuto(FollowRule.phoneKey(o.phone))
+        s.addAutoLog(dayLabel(now) + " " + timeOf(now) + " · " + o.name.ifEmpty { "مشتری" } + " · " + o.phone.fa() + " · سفارش " + o.number.fa())
+        Notifier.info(ctx, o.id + 700000, "پیام پیگیری ارسال شد", "${o.name.ifEmpty { "مشتری" }} · سفارش #${o.number.fa()}")
+      } catch (e: Exception) { }
+    }
+    nextDue?.let { Alarms.scheduleAt(ctx, it + 3000L) }
+  }
+}
+
+// a chain of exact alarms: each one sets the next, then looks at the site for a few seconds
+object Alarms {
+  const val ACTION = "ir.videoplugins.order.CHECK"
+  const val FOLLOW = "ir.videoplugins.order.FOLLOW"
+
+  private fun intent(ctx: Context) = PendingIntent.getBroadcast(ctx, 11, Intent(ctx, AlarmReceiver::class.java).setAction(ACTION), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+
+  fun schedule(ctx: Context) {
+    val s = Store(ctx); if (s.token == null) return
+    val am = ctx.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+    val at = System.currentTimeMillis() + s.every.coerceAtLeast(1) * 60_000L
+    val pi = intent(ctx)
+    try {
+      if (Build.VERSION.SDK_INT >= 31 && !am.canScheduleExactAlarms()) am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pi)
+      else am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pi)
+    } catch (e: SecurityException) { am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pi) }
+  }
+
+  // one extra alarm exactly when the next unfinished order reaches its waiting time
+  fun scheduleAt(ctx: Context, at: Long) {
+    val am = ctx.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+    val pi = PendingIntent.getBroadcast(ctx, 12, Intent(ctx, AlarmReceiver::class.java).setAction(FOLLOW), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+    try {
+      if (Build.VERSION.SDK_INT >= 31 && !am.canScheduleExactAlarms()) am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pi)
+      else am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pi)
+    } catch (e: SecurityException) { am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pi) }
+  }
+
+  fun cancel(ctx: Context) { (ctx.getSystemService(Context.ALARM_SERVICE) as AlarmManager).cancel(intent(ctx)) }
+}
+
+class AlarmReceiver : BroadcastReceiver() {
+  override fun onReceive(c: Context, i: Intent) {
+    if (i.action != Alarms.FOLLOW) Alarms.schedule(c)   // the regular chain continues first, so it never breaks
+    if (Store(c).token == null) return
+    val pending = goAsync()
+    Thread {
+      try { Checker.run(c, quick = true) }
+      catch (e: Api.Fail) { if (e.code == 401) { Store(c).token = null; Notifier.show(c, 1, "VP Order", "نشست ورود تمام شد؛ دوباره وارد شوید") } }
+      catch (e: Exception) { }
+      finally { pending.finish() }
+    }.start()
+  }
+}
+
+// restarts the chain after a reboot or an update
+class BootReceiver : BroadcastReceiver() {
+  override fun onReceive(c: Context, i: Intent) { if (Store(c).token != null) { PollWorker.schedule(c); Alarms.schedule(c) } }
+}
+
+// slow backup (every 15 minutes) that also brings the alarm chain back if the phone dropped it
 class PollWorker(ctx: Context, p: WorkerParameters) : Worker(ctx, p) {
   override fun doWork(): Result {
     val c = applicationContext
     try { Checker.run(c) } catch (e: Api.Fail) { if (e.code == 401) Store(c).token = null } catch (e: Exception) { }
-    // watchdog: bring the instant watcher back if the phone stopped it
-    if (Store(c).watch && Store(c).token != null && !WatchService.running) try { WatchService.set(c, true) } catch (e: Exception) { }
+    Alarms.schedule(c)
     return Result.success()
   }
   companion object {
@@ -77,66 +169,5 @@ class PollWorker(ctx: Context, p: WorkerParameters) : Worker(ctx, p) {
       val req = PeriodicWorkRequestBuilder<PollWorker>(15, TimeUnit.MINUTES).setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()).build()
       WorkManager.getInstance(ctx).enqueueUniquePeriodicWork("poll", ExistingPeriodicWorkPolicy.KEEP, req)
     }
-  }
-}
-
-// checks the site every few seconds; keeps the CPU awake so a locked screen does not delay the alert
-class WatchService : Service() {
-  @Volatile private var alive = false
-  private var lock: PowerManager.WakeLock? = null
-  override fun onBind(i: Intent?): IBinder? = null
-
-  override fun onStartCommand(i: Intent?, f: Int, id: Int): Int {
-    Notifier.channels(this)
-    val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
-    val n = NotificationCompat.Builder(this, Notifier.WATCH).setSmallIcon(R.drawable.ic_stat).setContentTitle("VP Order")
-      .setContentText("سفارش‌های سایت زیر نظر است").setContentIntent(open).setOngoing(true).build()
-    if (Build.VERSION.SDK_INT >= 34) startForeground(7, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE) else startForeground(7, n)
-    if (!alive) {
-      alive = true; running = true
-      lock = (getSystemService(POWER_SERVICE) as PowerManager).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "vporder:watch").apply { setReferenceCounted(false); acquire() }
-      Thread {
-        while (alive) {
-          val t0 = SystemClock.elapsedRealtime()
-          try { Checker.run(applicationContext) }
-          catch (e: Api.Fail) {
-            if (e.code == 401) {
-              Store(applicationContext).token = null
-              Notifier.show(applicationContext, 1, "VP Order", "نشست ورود به سایت تمام شد؛ دوباره وارد شوید"); break
-            }
-          } catch (e: Exception) { }
-          val wait = Store(applicationContext).every * 1000L - (SystemClock.elapsedRealtime() - t0)
-          try { Thread.sleep(wait.coerceAtLeast(2000)) } catch (e: InterruptedException) { break }
-        }
-        running = false
-      }.start()
-    }
-    return START_STICKY
-  }
-
-  override fun onTaskRemoved(rootIntent: Intent?) {
-    // swiping the app away must not stop the watcher: ask to be started again in a second
-    try {
-      val again = PendingIntent.getService(this, 1, Intent(this, WatchService::class.java), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_ONE_SHOT)
-      (getSystemService(ALARM_SERVICE) as AlarmManager).set(AlarmManager.ELAPSED_REALTIME, SystemClock.elapsedRealtime() + 1000, again)
-    } catch (e: Exception) { }
-    super.onTaskRemoved(rootIntent)
-  }
-
-  override fun onDestroy() { alive = false; running = false; lock?.let { if (it.isHeld) it.release() }; super.onDestroy() }
-
-  companion object {
-    @Volatile var running = false
-    fun set(ctx: Context, on: Boolean) {
-      val i = Intent(ctx, WatchService::class.java)
-      if (on) { if (Build.VERSION.SDK_INT >= 26) ctx.startForegroundService(i) else ctx.startService(i) } else ctx.stopService(i)
-    }
-  }
-}
-
-class BootReceiver : BroadcastReceiver() {
-  override fun onReceive(c: Context, i: Intent) {
-    val s = Store(c)
-    if (s.token != null) { PollWorker.schedule(c); if (s.watch) try { WatchService.set(c, true) } catch (e: Exception) { } }
   }
 }
