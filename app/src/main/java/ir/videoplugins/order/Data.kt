@@ -32,6 +32,13 @@ class Order(
 
     fun curLabel(c: String) = when (c.uppercase()) { "IRR" -> "ریال"; "IRT" -> "تومان"; "USD" -> "$"; else -> c }
 
+    // everything is shown in Toman; the site may count in Rial
+    fun money(v: Double, c: String): String {
+      val u = c.uppercase()
+      val n = String.format(Locale.US, "%,.0f", if (u == "IRR" || u == "RIAL") v / 10 else v)
+      return (n + " " + if (u in setOf("IRR", "RIAL", "IRT", "TOMAN", "")) "تومان" else curLabel(c)).fa()
+    }
+
     fun fromJson(j: JSONObject): Order {
       val c = j.optJSONObject("customer") ?: JSONObject()
       val its = j.optJSONArray("items")
@@ -40,7 +47,7 @@ class Order(
       val notes = if (nts == null) emptyList() else (0 until nts.length()).map { nts.getJSONObject(it).optString("text") }
       val total = j.optDouble("total", 0.0); val cur = j.optString("currency"); val created = j.optLong("created") * 1000
       return Order(j.getInt("id"), j.optString("number", j.getInt("id").toString()), j.optString("status_label", j.optString("status")), kindOf(j.optString("status")),
-        c.optString("name"), c.optString("email"), (String.format(Locale.US, "%,.0f", total) + " " + curLabel(cur)).fa(), fmtDate(created), c.optString("phone"),
+        c.optString("name"), c.optString("email"), money(total, cur), fmtDate(created), c.optString("phone"),
         items, j.optString("admin_url"), total, created, cur, j.optString("gateway"), j.optString("transaction_id"), notes, j.optString("status"))
     }
   }
@@ -194,7 +201,7 @@ class Store(ctx: Context) {
     val a = JSONArray(p.getString("orders", "[]")!!)
     (0 until a.length()).map {
       val o = a.getJSONObject(it); val ia = o.optJSONArray("i")
-      Order(o.getInt("id"), o.optString("n"), o.optString("l"), o.optString("k"), o.optString("c"), o.optString("e"), o.optString("a"), o.optString("d"),
+      Order(o.getInt("id"), o.optString("n"), o.optString("l"), o.optString("k"), o.optString("c"), o.optString("e"), Order.money(o.optDouble("t"), o.optString("cu")), o.optString("d"),
         o.optString("p"), if (ia == null) emptyList() else (0 until ia.length()).map { j -> ia.getString(j) }, o.optString("u"),
         o.optDouble("t"), o.optLong("cr"), o.optString("cu"), statusKey = o.optString("sk"))
     }

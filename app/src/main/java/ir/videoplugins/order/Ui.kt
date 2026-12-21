@@ -110,7 +110,7 @@ fun weekLetter(ms: Long): String = when (Calendar.getInstance().apply { timeInMi
   Calendar.SATURDAY -> "ش"; Calendar.SUNDAY -> "ی"; Calendar.MONDAY -> "د"; Calendar.TUESDAY -> "س"; Calendar.WEDNESDAY -> "چ"; Calendar.THURSDAY -> "پ"; else -> "ج"
 }
 
-fun moneyText(v: Double, cur: String) = (String.format(Locale.US, "%,.0f", v) + " " + Order.curLabel(cur)).fa()
+fun moneyText(v: Double, cur: String) = Order.money(v, cur)
 fun en(s: String) = s.map { if (it in '۰'..'۹') '0' + (it - '۰') else if (it in '٠'..'٩') '0' + (it - '٠') else it }.joinToString("").lowercase()
 
 // seven bars, oldest on the right (reading direction), today in the brand colour

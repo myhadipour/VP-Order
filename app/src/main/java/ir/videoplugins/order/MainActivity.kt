@@ -221,34 +221,76 @@ class MainActivity : Activity() {
     return tv(o.label, size, fg, true).apply { background = pill(bg, 12); setPadding(dp(10), dp(3), dp(10), dp(3)) }
   }
 
+  private val photo get() = java.io.File(filesDir, "avatar.jpg")
+
+  private fun avatar() = ImageView(this).apply {
+    val b = if (photo.exists()) android.graphics.BitmapFactory.decodeFile(photo.path) else null
+    if (b != null) { setImageBitmap(b); scaleType = ImageView.ScaleType.CENTER_CROP } else setImageResource(R.drawable.logo)
+    background = pill(p.navy, 23); clipToOutline = true
+    setOnClickListener {
+      AlertDialog.Builder(context).setTitle("عکس پروفایل")
+        .setItems(arrayOf("انتخاب از گالری", "دریافت از سایت", "حذف عکس")) { _, i ->
+          when (i) {
+            0 -> startActivityForResult(android.content.Intent(android.content.Intent.ACTION_GET_CONTENT).setType("image/*"), 71)
+            1 -> sitePhoto()
+            else -> { photo.delete(); recreate() }
+          }
+        }.show().also { fontify(it) }
+    }
+  }
+
+  // shrinks the picture before keeping it, so a large camera photo cannot exhaust memory
+  private fun savePhoto(bytes: ByteArray): Boolean {
+    val o = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, o)
+    o.inSampleSize = maxOf(1, minOf(o.outWidth, o.outHeight) / 256); o.inJustDecodeBounds = false
+    val b = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, o) ?: return false
+    photo.outputStream().use { b.compress(android.graphics.Bitmap.CompressFormat.JPEG, 90, it) }
+    return true
+  }
+
+  // the public WordPress profile of the signed-in user
+  private fun sitePhoto() {
+    Thread {
+      val ok = try {
+        val name = java.net.URLEncoder.encode(s.user.substringBefore('@'), "UTF-8")
+        val a = org.json.JSONArray(java.net.URL("${s.base}/wp-json/wp/v2/users?slug=$name").readText())
+        savePhoto(java.net.URL(a.getJSONObject(0).getJSONObject("avatar_urls").getString("96")).readBytes())
+      } catch (e: Exception) { false }
+      runOnUiThread { if (ok) recreate() else toast("عکس سایت در دسترس نیست؛ از گالری انتخاب کنید") }
+    }.start()
+  }
+
+  @Deprecated("Deprecated in Java")
+  override fun onActivityResult(code: Int, result: Int, data: android.content.Intent?) {
+    super.onActivityResult(code, result, data)
+    val uri = data?.data ?: return
+    if (code != 71 || result != RESULT_OK) return
+    val ok = try { contentResolver.openInputStream(uri)?.use { savePhoto(it.readBytes()) } == true } catch (e: Exception) { false }
+    if (ok) recreate() else toast("این عکس باز نشد")
+  }
+
   private fun orderCard(o: Order): View = LinearLayout(this).apply {
-    orientation = LinearLayout.VERTICAL; background = pill(p.card, 22, 1, p.line); setPadding(dp(16), dp(16), dp(16), dp(14))
-    val (fg, bg) = p.chip(o.kind)
+    orientation = LinearLayout.VERTICAL; background = pill(p.card, 18); setPadding(dp(16), dp(14), dp(16), dp(12))
+    fun line(a: TextView, b: View) = LinearLayout(context).apply {
+      gravity = Gravity.CENTER_VERTICAL
+      a.maxLines = 1; a.ellipsize = android.text.TextUtils.TruncateAt.END; a.textAlignment = View.TEXT_ALIGNMENT_VIEW_START
+      addView(a, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(12) })
+      addView(b)
+    }
+    addView(line(tv(o.name.ifEmpty { "مشتری" }, 14f, p.text, true), tv(o.amount, 14f, p.text, true)))
+    addView(line(tv(o.items.joinToString("، ").ifEmpty { "محصول نامشخص" }, 12f, p.sub), statusChip(o, 10f)),
+      LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
+    addView(View(context).apply { setBackgroundColor(p.line) }, LinearLayout.LayoutParams(-1, 1).apply { topMargin = dp(12); bottomMargin = dp(8) })
     addView(LinearLayout(context).apply {
       gravity = Gravity.CENTER_VERTICAL
-      addView(circle(46, bg, glyph(kindIcon(o.kind), fg)))
-      addView(LinearLayout(context).apply {
-        orientation = LinearLayout.VERTICAL; setPadding(dp(12), 0, dp(8), 0)
-        addView(tv(o.name.ifEmpty { "مشتری" }, 15f, p.text, true).apply { maxLines = 1 })
-        addView(tv("#" + o.number.fa() + "  " + timeOf(o.created), 11f, p.sub))
-      }, LinearLayout.LayoutParams(0, -2, 1f))
-      addView(statusChip(o, 11f))
-    })
-    addView(tv(o.items.joinToString("، ").ifEmpty { "محصول نامشخص" }, 12f, p.text).apply {
-      maxLines = 2; background = pill(p.field, 12); setPadding(dp(12), dp(9), dp(12), dp(9))
-    }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
-    addView(LinearLayout(context).apply {
-      gravity = Gravity.CENTER_VERTICAL
-      addView(LinearLayout(context).apply {
-        orientation = LinearLayout.VERTICAL
-        addView(tv(o.amount.fa(), 16f, p.text, true))
-        if (s.contacted(o.id)) addView(tv("پیگیری شد", 11f, p.sub))
-      }, LinearLayout.LayoutParams(0, -2, 1f))
+      addView(tv("#" + o.number.fa() + "  ·  " + timeOf(o.created) + if (s.contacted(o.id)) "  ·  پیگیری شد" else "", 11f, p.sub), LinearLayout.LayoutParams(0, -2, 1f))
       if (o.phone.isNotEmpty()) {
-        addView(iconBtn(R.drawable.i_phone, Color.WHITE, p.green) { Actions.call(context, o.phone) }, LinearLayout.LayoutParams(dp(42), dp(42)).apply { marginEnd = dp(10) })
-        addView(iconBtn(R.drawable.i_sms, p.onAccent, p.accent) { sendSmsDialog(o) }, LinearLayout.LayoutParams(dp(42), dp(42)))
+        val size = LinearLayout.LayoutParams(dp(36), dp(36)).apply { marginStart = dp(10) }
+        addView(iconBtn(R.drawable.i_sms, p.text, p.field) { sendSmsDialog(o) }, size)
+        addView(iconBtn(R.drawable.i_phone, p.text, p.field) { Actions.call(context, o.phone) }, LinearLayout.LayoutParams(size))
       }
-    }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
+    })
     setOnClickListener { showOrder(o) }
   }
 
@@ -285,7 +327,7 @@ class MainActivity : Activity() {
     val header = LinearLayout(this).apply {
       gravity = Gravity.CENTER_VERTICAL
       background = pill(p.navy, 22); setPadding(dp(14), dp(12), dp(14), dp(12))
-      addView(ImageView(context).apply { setImageResource(R.drawable.logo) }, LinearLayout.LayoutParams(dp(44), dp(44)))
+      addView(avatar(), LinearLayout.LayoutParams(dp(46), dp(46)))
       addView(LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL; setPadding(dp(12), 0, dp(8), 0)
         addView(tv("Video Plugins", 16f, Color.WHITE, true)); addView(tv("سلام " + s.user, 11f, p.accent))
@@ -562,7 +604,7 @@ class MainActivity : Activity() {
       val same = orders.count { it.email.isNotEmpty() && it.email == o.email }
       if (same > 1) col.addView(line("سابقه", "${same.toString().fa()} سفارش از این مشتری"))
       col.addView(line("موبایل", if (o.phone.isEmpty()) "ثبت نشده" else o.phone.fa()))
-      col.addView(line("مبلغ", o.amount.fa()))
+      col.addView(line("مبلغ", o.amount))
       col.addView(line("زمان", o.date.fa()))
       if (o.gateway.isNotEmpty()) col.addView(line("درگاه", o.gateway))
       if (o.transaction.isNotEmpty()) col.addView(line("شناسه پرداخت", o.transaction.fa()))
