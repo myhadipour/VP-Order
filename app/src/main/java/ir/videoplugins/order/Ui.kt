@@ -16,14 +16,16 @@ import java.util.Locale
 
 class Palette(val dark: Boolean) {
   private fun k(s: String) = Color.parseColor(s)
-  val bg = k(if (dark) "#0E0E10" else "#F5F6F8")
-  val card = k(if (dark) "#1A1A1E" else "#FFFFFF")
+  val bg = k(if (dark) "#1D202A" else "#EEF0F4")
+  val card = k(if (dark) "#282C3A" else "#FFFFFF")
   val text = k(if (dark) "#F3F4F6" else "#1F2937")
   val sub = k(if (dark) "#9CA3AF" else "#6B7280")
-  val line = k(if (dark) "#2A2A30" else "#E5E7EB")
-  val field = k(if (dark) "#242429" else "#F3F4F6")
+  val line = k(if (dark) "#3A3F50" else "#E3E6EC")
+  val field = k(if (dark) "#333849" else "#F1F3F7")
   val accent = k("#FFCC00")
   val onAccent = k("#1A1A1A")
+  val navy = k("#282C3A")
+  val green = k("#047C4E")
   val red = k(if (dark) "#F87171" else "#B91C1C")
   fun chip(kind: String): Pair<Int, Int> = when (kind) {   // text color, background
     "ok" -> k(if (dark) "#4ADE80" else "#15803D") to k(if (dark) "#12301E" else "#DCFCE7")
@@ -128,4 +130,10 @@ class WeekChart(c: Context, private val v: DoubleArray, private val labels: List
       paint.color = ink; cv.drawText(labels[i], cx, h - 4 * d, paint)
     }
   }
+}
+
+// by the phone clock: night from 18:00 until 06:00
+fun isNight(ctx: Context, mode: Int): Boolean = when (mode) {
+  1 -> false; 2 -> true; 3 -> ctx.resources.configuration.uiMode and 48 == 32
+  else -> Calendar.getInstance().get(Calendar.HOUR_OF_DAY).let { it >= 18 || it < 6 }
 }
