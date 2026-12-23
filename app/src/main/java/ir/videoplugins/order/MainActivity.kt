@@ -273,7 +273,7 @@ class MainActivity : Activity() {
   }
 
   private fun orderCard(o: Order): View = LinearLayout(this).apply {
-    orientation = LinearLayout.VERTICAL; background = pill(p.card, 18); elevation = dp(2).toFloat(); setPadding(dp(16), dp(14), dp(16), dp(12))
+    orientation = LinearLayout.VERTICAL; background = pill(p.card, 18, 1, p.line); setPadding(dp(16), dp(14), dp(16), dp(12))
     fun line(a: TextView, b: View) = LinearLayout(context).apply {
       gravity = Gravity.CENTER_VERTICAL
       a.maxLines = 1; a.ellipsize = android.text.TextUtils.TruncateAt.END; a.textAlignment = View.TEXT_ALIGNMENT_VIEW_START
@@ -328,14 +328,14 @@ class MainActivity : Activity() {
     }
     val header = LinearLayout(this).apply {
       gravity = Gravity.CENTER_VERTICAL
-      background = pill(p.navy, 22); setPadding(dp(14), dp(12), dp(14), dp(12))
+      background = pill(p.bg, 0); setPadding(dp(2), dp(4), dp(2), dp(8))
       addView(avatar(), LinearLayout.LayoutParams(dp(46), dp(46)))
       addView(LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL; setPadding(dp(12), 0, dp(8), 0)
-        addView(tv("Video Plugins", 16f, Color.WHITE, true))
+        addView(tv("Video Plugins", 17f, p.text, true))
       }, LinearLayout.LayoutParams(0, -2, 1f))
-      addView(iconBtn(R.drawable.i_bell, Color.WHITE, 0x22FFFFFF) { toast("بررسی خودکار سفارش‌ها هر ${s.every.toString().fa()} دقیقه") }, LinearLayout.LayoutParams(dp(42), dp(42)).apply { marginEnd = dp(8) })
-      addView(iconBtn(R.drawable.i_refresh, Color.WHITE, 0x22FFFFFF) { load(true) }, LinearLayout.LayoutParams(dp(42), dp(42)))
+      addView(iconBtn(R.drawable.i_bell, p.text, p.card) { toast("بررسی خودکار سفارش‌ها هر ${s.every.toString().fa()} دقیقه") }, LinearLayout.LayoutParams(dp(42), dp(42)).apply { marginEnd = dp(8) })
+      addView(iconBtn(R.drawable.i_refresh, p.text, p.card) { load(true) }, LinearLayout.LayoutParams(dp(42), dp(42)))
     }
     box.addView(header)
     // sales card
@@ -490,6 +490,11 @@ class MainActivity : Activity() {
         else if (needSms().isNotEmpty()) { requestPermissions(needSms().toTypedArray(), 4); toast("اجازه پیامک را بدهید") }
         else enableAuto()
       },
+      switchRow(R.drawable.i_sms, "پیام تشکر بعد از خرید", if (s.thanks) "روشن · برای هر سفارش تکمیل‌شده" else "خاموش", s.thanks) { on ->
+        if (!on) { s.thanks = false; toast("پیام تشکر خاموش شد"); selectTab(2) }
+        else if (needSms().isNotEmpty()) { requestPermissions(needSms().toTypedArray(), 5); toast("اجازه پیامک را بدهید") }
+        else enableThanks()
+      },
       setRow(R.drawable.i_clock, "زمان انتظار", "${s.autoDelay.toString().fa()} دقیقه بعد از ثبت سفارش") {
         val opts = intArrayOf(5, 10, 15, 20, 30)
         AlertDialog.Builder(this).setTitle("چند دقیقه صبر کند؟").setItems(opts.map { "${it.toString().fa()} دقیقه" + if (it == 10) " (پیشنهادی)" else "" }.toTypedArray()) { _, i -> s.autoDelay = opts[i]; toast("ذخیره شد"); selectTab(2) }.show().also { fontify(it) }
@@ -522,6 +527,8 @@ class MainActivity : Activity() {
     })), LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(18) })
     return ScrollView(this).apply { isVerticalScrollBarEnabled = false; addView(box) }
   }
+
+  private fun enableThanks() { s.thanks = true; Alarms.schedule(this); toast("پیام تشکر روشن شد"); selectTab(2) }
 
   private fun enableAuto() { s.auto = true; s.autoSince = System.currentTimeMillis(); Alarms.schedule(this); toast("ارسال خودکار روشن شد"); selectTab(2) }
 
@@ -704,6 +711,10 @@ class MainActivity : Activity() {
 
   override fun onRequestPermissionsResult(code: Int, perms: Array<out String>, res: IntArray) {
     super.onRequestPermissionsResult(code, perms, res)
+    if (code == 5) {
+      if (checkSelfPermission(Manifest.permission.SEND_SMS) == PackageManager.PERMISSION_GRANTED) enableThanks() else { toast("بدون اجازه پیامک، ارسال خودکار ممکن نیست"); selectTab(2) }
+      return
+    }
     if (code == 4) {
       if (checkSelfPermission(Manifest.permission.SEND_SMS) == PackageManager.PERMISSION_GRANTED) enableAuto() else { toast("بدون اجازه پیامک، ارسال خودکار ممکن نیست"); selectTab(2) }
       return

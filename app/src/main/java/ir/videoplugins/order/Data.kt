@@ -151,6 +151,20 @@ class Store(ctx: Context) {
   var auto: Boolean get() = p.getBoolean("auto", false); set(v) = p.edit().putBoolean("auto", v).apply()
   var autoDelay: Int get() = p.getInt("autoDelay", 10); set(v) = p.edit().putInt("autoDelay", v).apply()   // minutes to wait
   var autoSince: Long get() = p.getLong("autoSince", 0); set(v) = p.edit().putLong("autoSince", v).apply()   // orders older than this moment are never messaged
+  // thank-you message after a paid order
+  var thanks: Boolean get() = p.getBoolean("thanks", false); set(v) = p.edit().putBoolean("thanks", v).putBoolean("thanksBase", false).apply()
+  var thanksBase: Boolean get() = p.getBoolean("thanksBase", false); set(v) = p.edit().putBoolean("thanksBase", v).apply()   // orders already paid when it was switched on are never thanked
+  private fun stamp(key: String): JSONObject = try { JSONObject(p.getString(key, "{}")!!) } catch (e: Exception) { JSONObject() }
+  fun thanked(id: Int) = stamp("thanked").has(id.toString())
+  fun markThanked(id: Int) { p.edit().putString("thanked", stamp("thanked").put(id.toString(), System.currentTimeMillis()).toString()).apply() }
+  fun lastThanks(phone: String): Long = stamp("thanksPhones").optLong(phone)
+  fun markThanks(phone: String) {
+    val day = (System.currentTimeMillis() / 86_400_000L).toString()
+    val n = if (p.getString("thanksDay", "") == day) p.getInt("thanksCount", 0) else 0
+    p.edit().putString("thanksPhones", stamp("thanksPhones").put(phone, System.currentTimeMillis()).toString()).putString("thanksDay", day).putInt("thanksCount", n + 1).apply()
+  }
+  fun thanksToday(): Int = if (p.getString("thanksDay", "") == (System.currentTimeMillis() / 86_400_000L).toString()) p.getInt("thanksCount", 0) else 0
+
   var autoTpl: Int get() = p.getInt("autoTpl", 0); set(v) = p.edit().putInt("autoTpl", v).apply()
 
   fun autoLog(): List<String> = try { val a = JSONArray(p.getString("autoLog", "[]")!!); (0 until a.length()).map { a.getString(it) } } catch (e: Exception) { emptyList() }
@@ -210,6 +224,7 @@ class Store(ctx: Context) {
   fun logout() { p.edit().remove("token").remove("known").remove("orders").putBoolean("baselined", false).apply() }
 
   companion object {
+    const val THANKS_SMS = "از خرید شما در سایت Video-Plugins.ir ممنونیم 🌹\nلینک دانلود فعال و به ایمیلتان ارسال شد\n\nکانال تلگرام ما\nhttps://t.me/video_plugins"
     const val DEFAULT_SMS = "سلام\nاز طرف سایت Video-Plugins.ir\nسفارشی داشتید تکمیل نشد\nمشکلی پیش اومد؟\nپشتیبانی سایت در خدمتم 🌹\nکانال ما در تلگرام:\nt.me/video_plugins"
   }
 }

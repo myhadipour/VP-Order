@@ -74,6 +74,7 @@ object Checker {
     for (o in list) known[o.id] = o.status()
     s.saveKnown(known); s.baselined = true; s.saveOrders(list)
     try { AutoFollow.run(ctx, list) } catch (e: Exception) { }
+    try { Thanks.run(ctx, list) } catch (e: Exception) { }
     return list
   }
 }
@@ -103,6 +104,30 @@ object AutoFollow {
       } catch (e: Exception) { }
     }
     nextDue?.let { Alarms.scheduleAt(ctx, it + 3000L) }
+  }
+}
+
+// Sends the thank-you SMS once for each order that gets paid after the switch was turned on.
+// A customer with several orders in a few minutes gets one message, and a few messages go out per check with a pause between them.
+object Thanks {
+  fun run(ctx: Context, list: List<Order>) {
+    val s = Store(ctx); if (!s.thanks) return
+    if (!s.thanksBase) { list.filter { it.done }.forEach { s.markThanked(it.id) }; s.thanksBase = true; return }
+    val now = System.currentTimeMillis(); var sent = 0
+    for (o in list.sortedBy { it.created }) {
+      if (!o.done || s.thanked(o.id)) continue
+      val key = FollowRule.phoneKey(o.phone)
+      if (key.isEmpty() || o.total <= 0.0 || now - o.created > 24 * 3_600_000L) { s.markThanked(o.id); continue }   // no number, a free order, or an old one
+      if (now - s.lastThanks(key) < 10 * 60_000L) { s.markThanked(o.id); continue }                              // same customer just thanked
+      if (sent >= 3 || s.thanksToday() >= 40) break
+      s.markThanked(o.id)   // marked first, so a crash can never send it twice
+      try {
+        Actions.sendSms(ctx, o.phone, Store.THANKS_SMS, s.sim)
+        s.markThanks(key); sent++
+        s.addAutoLog("تشکر · " + dayLabel(now) + " " + timeOf(now) + " · " + o.name.ifEmpty { "مشتری" } + " · " + o.phone.fa() + " · سفارش " + o.number.fa())
+        Thread.sleep(2500)
+      } catch (e: Exception) { }
+    }
   }
 }
 
